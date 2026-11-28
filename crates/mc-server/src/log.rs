@@ -235,7 +235,7 @@ fn local_time() -> String {
     format!("{h:02}:{mi:02}:{s:02}.{ms:03}")
 }
 
-fn today() -> String {
+pub fn today() -> String {
     let (y, mo, d, ..) = local_parts();
     format!("{y}-{mo:02}-{d:02}")
 }

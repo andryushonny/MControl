@@ -123,6 +123,8 @@ pub struct Job {
     /// small pictures of the frames taken, for the map: (stage position, picture, full-res px per picture px)
     pub thumbs: Vec<(P2, Arc<Rgb>, f64)>,
     pub stop: bool,
+    /// paused between frames (the stage stays where it is) until unset
+    pub pause: bool,
     pub log: Vec<String>,
     /// what looks wrong in the stitch (frames MStitch placed far from the others)
     pub warning: Option<String>,
@@ -177,6 +179,7 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
         variant: s.variant.clone(),
         thumbs: vec![],
         stop: false,
+        pause: false,
         log: vec![],
         warning: None,
         scan_s: None,
@@ -220,6 +223,7 @@ pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, ma
         variant: s.variant.clone(),
         thumbs: vec![],
         stop: false,
+        pause: false,
         log: vec![],
         warning: None,
         scan_s: Some(0.0),
@@ -257,6 +261,10 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
             for (i, p) in row.iter().enumerate() {
                 if job.lock().unwrap().stop {
                     return Err("stopped".into());
+                }
+                // paused: wait here, between frames
+                while job.lock().unwrap().pause && !job.lock().unwrap().stop {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
                 // in focus where it can be found; z from the surface measured so far
                 let z = focus.predict(p[0], p[1], z_start);

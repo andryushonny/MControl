@@ -18,6 +18,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 - [Quick start](#quick-start)
 - [How to scan a sample, step by step](#how-to-scan-a-sample-step-by-step)
 - [User guide: the operator program](#user-guide-the-operator-program)
+- [The queue, notes and the lab journal](#the-queue-notes-and-the-lab-journal)
 - [How the stitching reaches a micron](#how-the-stitching-reaches-a-micron)
 - [The drawing for AutoCAD](#the-drawing-for-autocad)
 - [Summary: how well a stitch went](#summary-how-well-a-stitch-went)
@@ -51,6 +52,8 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
    mc-server.exe --sim            # simulator: no hardware, for trying things out
    ```
    Ctrl+C stops it; before exiting it stops the stage and switches the laser, motors and light off.
+
+   Like a game server it keeps a log of every day in `logs\mc-server-YYYY-MM-DD.log` next to the exe: who joined (user@PC, address, role) and when, who took and gave back control, everything done, and when someone leaves, how long they stayed and what they did (`→ operator andrey@PC2 joined, takes control`, `← … after 1 h 12 min: 412 commands, 300 frames taken, 85 moves`).
 
 **2. PC 2, the operator**
 1. Download `mc-operator.exe` from [Releases](../../releases) and run it. It finds the server on the local network (or type its address in Settings → *Server*). The status bar turns green: *Connected*.
@@ -127,6 +130,19 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Export overlap | 20 µm | each exported square reaches this far past its crosses: every cross whole in every picture |
 | Export transparency | 70 % | the selections' layers in the DXF (AutoCAD's layer transparency) |
 | MStitch | installed by itself | *Install / update*; *MStitch command* only to use a Python of your own |
+
+## The queue, notes and the lab journal
+
+**Queue** (status bar → *Queue...*): every scan waiting, in order. *Pause* stops the scan running after the frame it is taking (the stage stays where it is) and holds the queue; *Resume* goes on from the next frame. Drag a row by its handle to change the order; × takes it out. The queue is kept in the project: if the program is closed or crashes, it is there at the next start, and a scan cut short is put back at the top (paused, waiting for *Resume*).
+
+**Notes**: *Notes* on a selection (what lies in it: flakes, crystals, contacts, how many), *Sample notes* under the sample's name (substrate, crosses, what was found) and *Notes* in the top bar (the project). A Markdown editor with a toolbar (heading, bold, italic, list, to-do), a live preview and a template to fill in, so a few words take a few seconds. The first line shows in the selection's card.
+
+**Lab journal**: with every export, `journal/journal.pdf` and `journal.md` next to the drawing (Settings → *Lab journal*, on by default; switch it off if you do not want it). Written by itself from what was done, in historical order:
+1. the sample: crosses, lattice, objectives and their calibration, your notes;
+2. every scan in the order it was made: selection, objective, size, frames and time, stitching time, quality numbers, the stitched map, the **3D surface** of the sample from the autofocus (z of every frame), the objects found on the map with their size and the square of the drawing they lie in (so you can find "the 120 µm flake" again), your notes on that selection; and between them the lattice, alignment and exports;
+3. summary charts: object sizes, a timeline of scans and stitching, where the time went.
+
+Markdown is the source (plain text, opens anywhere, easy to edit or paste into a lab notebook); the PDF is set from it with the figures. The history comes from `activity.jsonl` in the project folder: one line per action (selection drawn, scan queued / started / done with its times, crosses signed, align, export, calibrations, pauses, notes) and the time spent in each tool, for statistics on how to make the work faster.
 
 ## How the stitching reaches a micron
 

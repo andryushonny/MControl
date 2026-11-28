@@ -59,6 +59,9 @@ pub struct Selection {
     /// how opaque its map is drawn and exported (0..1)
     #[serde(default = "opaque")]
     pub opacity: f32,
+    /// notes on this area (Markdown): what is in it; into the lab journal
+    #[serde(default)]
+    pub comment: String,
 }
 
 fn opaque() -> f32 {
@@ -115,6 +118,9 @@ pub struct Sample {
     /// the view is turned by this much (degrees) so the lattice stands level on the screen
     #[serde(default)]
     pub turn_deg: f64,
+    /// notes on the sample (Markdown): substrate, crosses, what was found; into the lab journal
+    #[serde(default)]
+    pub comment: String,
     /// +1 / -1: how the drawing's Y turns from its X on the stage (the stage may be mirrored against the
     /// sample), found by comparing the map with the drawing (its numbers are not symmetric); None: not known
     #[serde(default)]
@@ -158,7 +164,7 @@ impl Sample {
     }
 
     pub fn new(name: &str) -> Sample {
-        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None }
+        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new() }
     }
 
     /// The box around all selections.
@@ -235,6 +241,9 @@ pub struct ScanSettings {
     /// how focus is found: Fast, Precise, Stacked
     #[serde(default)]
     pub focus_mode: crate::focus::Mode,
+    /// a lab journal (PDF + Markdown) with every export
+    #[serde(default = "yes")]
+    pub journal: bool,
     /// how far up and down it may look, um
     #[serde(default = "focus_max")]
     pub focus_max_um: f64,
@@ -259,7 +268,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, focus_max_um: 100.0, z_step_um: 5.0 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0 }
     }
 }
 
@@ -289,6 +298,20 @@ pub struct Project {
     pub light_level: u32,
     #[serde(default)]
     pub laser_mw: u32,
+    /// notes on the project (Markdown), into the lab journal
+    #[serde(default)]
+    pub comment: String,
+    /// the scan queue, kept with the project: nothing is lost if the program is closed or crashes
+    #[serde(default)]
+    pub queue: Vec<crate::Task>,
+    #[serde(default)]
+    pub queue_paused: bool,
+    /// scans started and not finished (closed or crashed mid-scan): put back into the queue at the next start
+    #[serde(default)]
+    pub running: Vec<crate::Task>,
+    /// how the map stands on the screen and the arrows move, for this project
+    #[serde(default)]
+    pub view: Option<serde_json::Value>,
     #[serde(skip)]
     pub folder: PathBuf,
 }
@@ -324,6 +347,11 @@ impl Project {
             wb: no_balance(),
             light_level: light_on(),
             laser_mw: 0,
+            comment: String::new(),
+            queue: vec![],
+            queue_paused: false,
+            running: vec![],
+            view: None,
             folder: folder.to_path_buf(),
         }
     }
@@ -400,6 +428,7 @@ impl Project {
             fix: None,
             objective,
             opacity: 1.0,
+            comment: String::new(),
         });
         id
     }

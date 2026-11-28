@@ -56,7 +56,8 @@ OTHER
   --web-port N      the web page with the live picture and the state (default 8080; if busy, the next free)
   --no-web          no web page
   --no-guard        do not start the guard process
-  --log FILE        also write the log to FILE
+  --log FILE        write the log to FILE (default: logs/mc-server-YYYY-MM-DD.log next to the exe)
+  --no-log-file     no log file, the console only
   --no-color        plain log
   --debug           more log lines
   --config FILE     options from a file (default: mc-server.conf next to the exe, if it exists),
@@ -125,7 +126,17 @@ fn main() {
     let args = with_config(args);
     let has = |k: &str| args.iter().any(|a| a == k);
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    log::init(!has("--no-color"), has("--debug"), arg("--log").as_deref());
+    // a log file of every day next to the exe (logs\mc-server-YYYY-MM-DD.log), like a game server's:
+    // who connected when, who controlled the microscope, what was done (--log FILE elsewhere, --no-log-file none)
+    let log_file = arg("--log").or_else(|| {
+        if has("--no-log-file") || args.get(1).map(|a| a == "guard").unwrap_or(false) {
+            return None;
+        }
+        let dir = std::env::current_exe().ok()?.parent()?.join("logs");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir.join(format!("mc-server-{}.log", log::today())).display().to_string())
+    });
+    log::init(!has("--no-color"), has("--debug"), log_file.as_deref());
     let sim = has("--sim");
     let name = arg("--name").unwrap_or_else(hostname);
 
@@ -253,8 +264,8 @@ fn main() {
         if has("--no-color") {
             g.arg("--no-color");
         }
-        if let Some(l) = arg("--log") {
-            g.args(["--log", &l]);
+        if let Some(l) = &log_file {
+            g.args(["--log", l]);
         }
         match g.spawn() {
             Ok(_) => {}

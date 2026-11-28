@@ -150,6 +150,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 app.anchor = Some(a);
                             } else if r.size()[0] > 0.0 && r.size()[1] > 0.0 {
                                 let id = app.proj.add_selection(r);
+                                let nm = app.proj.sample().selections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                                app.act("selection", serde_json::json!({"selection": nm, "selection_id": id, "x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1}));
                                 app.focus = Some(id);
                                 app.changed();
                             }

@@ -122,6 +122,9 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 if ui.button("Settings").clicked() {
                     app.settings_open = !app.settings_open;
                 }
+                if crate::icons::button(ui, crate::icons::Icon::Note, "Notes", Color32::from_rgb(220, 210, 150)).on_hover_text("notes on the project and the sample (Markdown); they go into the lab journal").clicked() {
+                    app.notes = if app.notes.is_some() { None } else { Some(crate::NoteTarget::Sample) };
+                }
                 if ui.button("Open project").clicked() {
                     if let Some(f) = rfd::FileDialog::new().pick_folder() {
                         match crate::project::Project::open(&f) {
@@ -129,6 +132,13 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                                 app.proj = p;
                                 app.maps.clear();
                                 app.thumbs.clear();
+                                app.queue = app.proj.queue.clone();
+                                app.paused = app.proj.queue_paused || !app.proj.running.is_empty();
+                                if let Some(v) = app.proj.view.clone() {
+                                    app.apply_view(&v);
+                                }
+                                app.queue_sig = app.queue_signature();
+                                app.act("project opened", serde_json::json!({}));
                             }
                             Err(e) => app.message = e,
                         }
@@ -202,10 +212,19 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 app.changed();
             }
         });
-        let mut name = app.proj.sample().name.clone();
-        if ui.text_edit_singleline(&mut name).changed() {
-            app.proj.sample_mut().name = name;
-            app.changed();
+        ui.horizontal(|ui| {
+            let mut name = app.proj.sample().name.clone();
+            if ui.add(egui::TextEdit::singleline(&mut name).desired_width(200.0)).changed() {
+                app.proj.sample_mut().name = name;
+                app.changed();
+            }
+            let has = !app.proj.sample().comment.trim().is_empty();
+            if crate::icons::button(ui, crate::icons::Icon::Note, if has { "Sample notes" } else { "Add sample notes" }, Color32::from_rgb(220, 210, 150)).on_hover_text("substrate, crosses, what lies on it: into the lab journal").clicked() {
+                app.notes = Some(crate::NoteTarget::Sample);
+            }
+        });
+        if let Some(first) = app.proj.sample().comment.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()) {
+            ui.label(RichText::new(first).weak().size(11.0));
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -249,6 +268,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     let c = s.rect.center();
                     let z = s.rect.size();
                     ui.label(RichText::new(format!("centre {:.1}, {:.1} um   {:.0} x {:.0} um", c[0], c[1], z[0], z[1])).monospace().size(11.0));
+                    if let Some(first) = s.comment.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()) {
+                        ui.label(RichText::new(first).size(11.5).italics().color(Color32::from_rgb(210, 205, 160)));
+                    }
                     let scans: Vec<String> = s.scans.iter().map(|sc| format!("{} {} ({} frames){}", sc.mode.name(), sc.when, sc.n_frames, if sc.map.is_some() { "" } else { " no map" })).collect();
                     for t in scans.iter().rev().take(3) {
                         ui.label(RichText::new(t).size(11.0).weak());
@@ -310,6 +332,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         if !busy && s.scans.iter().any(|sc| !sc.frames.is_empty()) && ui.button("Stitch again").on_hover_text("the last scan's frames stitched once more (a newer MStitch, other settings), no scanning").clicked() {
                             action = Some((k, "restitch"));
                         }
+                        if crate::icons::button(ui, crate::icons::Icon::Note, "Notes", Color32::from_rgb(220, 210, 150)).on_hover_text("what is in this area: flakes, crystals, contacts... (Markdown); into the lab journal").clicked() {
+                            action = Some((k, "notes"));
+                        }
                         if ui.button("Delete").clicked() {
                             action = Some((k, "delete"));
                         }
@@ -340,6 +365,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 "restitch" => app.restitch(id),
+                "notes" => app.notes = Some(crate::NoteTarget::Selection(id)),
                 "base" => {
                     app.proj.sample_mut().lattice_sel = Some(id);
                     app.message = format!("{} is the base now: the lattice moves with its map, Align brings the others onto it", app.proj.sample().selections[k].name);
@@ -350,7 +376,8 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     app.focus = Some(id);
                 }
                 "delete" => {
-                    app.proj.sample_mut().selections.remove(k);
+                    let gone = app.proj.sample_mut().selections.remove(k);
+                    app.act("selection deleted", serde_json::json!({"selection": gone.name, "selection_id": id}));
                     app.queue.retain(|t| t.selection != id);
                 }
                 _ => {}
@@ -389,9 +416,11 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                             app.message = "the sample's crosses are chosen already and crosses are signed: choose the other once more to change it".into();
                         } else {
                             app.design_confirm = None;
+                            let name = p.as_ref().map(|d| d.name.clone()).unwrap_or_default();
                             let smp = app.proj.sample_mut();
                             smp.design = p;
                             let _ = smp.refit();
+                            app.act("design", serde_json::json!({"name": name}));
                             app.changed();
                         }
                     }
@@ -465,6 +494,7 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
             changed = true;
         }
         let fit = if changed { Some(s.refit()) } else { None };
+        let lattice_now = if changed { s.lattice.as_ref().map(|l| (s.crosses.iter().filter(|c| c.label.is_some()).count(), l.rms_um)) } else { None };
         if bad {
             app.message = "X and Y: whole numbers from 1 to the drawing's last cross, e.g. 3 and 7".into();
         }
@@ -486,6 +516,12 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         }
         if let Some(Err(e)) = fit {
             app.message = e;
+        }
+        if let Some((n, rms)) = lattice_now {
+            if n >= 2 && n != app.lattice_logged {
+                app.lattice_logged = n;
+                app.act("lattice", serde_json::json!({"crosses": n, "rms_um": rms}));
+            }
         }
         if changed {
             app.changed();
@@ -760,6 +796,11 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new("each ticked selection is a layer of one drawing, this transparent (AutoCAD's layer transparency, changeable there): where they overlap both show; the lithography drawing lies under them").weak().size(11.0));
             });
             ui.end_row();
+            ui.label("Lab journal");
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut app.proj.scan.journal, "with every export").on_hover_text("journal/journal.pdf and journal.md next to the drawing: what was done, in order, with the maps, surfaces, objects, numbers and your notes").changed();
+            });
+            ui.end_row();
             ui.label("Quality rounds");
             ui.horizontal(|ui| {
                 changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.quality_rounds).range(1..=9)).changed();
@@ -974,64 +1015,110 @@ pub fn status(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-/// The queue: what will be scanned, in that order (grouped by objective), with the time each takes.
+/// The queue: what will be scanned, in that order (drag ☰ to change it), with the time each takes; pause and
+/// resume (a scan running stops between two frames and goes on from there).
 pub fn queue(app: &mut App, ctx: &egui::Context) {
     let mut open = app.queue_open;
-    egui::Window::new("Queue").open(&mut open).default_width(460.0).show(ctx, |ui| {
+    egui::Window::new("Queue").open(&mut open).default_width(560.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            if ui.button(if app.paused { "Resume" } else { "Pause after this scan" }).clicked() {
-                app.paused = !app.paused;
-            }
-            if ui.button("Clear").clicked() {
-                app.queue.clear();
-                app.wait_objective = None;
-            }
-            if ui.button("Quick scan of every selection without a map").clicked() {
-                let ids: Vec<u32> = app.proj.sample().selections.iter().filter(|s| s.best_scan().is_none()).map(|s| s.id).collect();
-                for id in ids {
-                    app.enqueue(id, Mode::Quick);
+            use crate::icons::{button, Icon};
+            let (green, amber, red) = (Color32::from_rgb(90, 210, 120), Color32::from_rgb(250, 190, 60), Color32::from_rgb(235, 90, 80));
+            if app.paused {
+                if button(ui, Icon::Play, "Resume", green).on_hover_text("the scan goes on from its next frame, then the queue").clicked() {
+                    app.set_pause(false);
                 }
+            } else if button(ui, Icon::Pause, "Pause", amber).on_hover_text("the scan stops after the frame it is taking (the stage stays where it is), the queue waits").clicked() {
+                app.set_pause(true);
             }
+            if button(ui, Icon::Stop, "Stop", red).on_hover_text("stop the scan running (Space); the queue stays, paused").clicked() {
+                app.stop_all();
+            }
+            ui.add_space(8.0);
+            ui.label(if app.paused { RichText::new("paused").color(Color32::from_rgb(250, 190, 60)).strong() } else if app.queue.is_empty() { RichText::new("nothing waiting").weak() } else { RichText::new("running").color(Color32::from_rgb(90, 210, 120)) });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::icons::button(ui, crate::icons::Icon::Bin, "Clear", Color32::GRAY).on_hover_text("forget every waiting scan").clicked() {
+                    app.queue.clear();
+                    app.wait_objective = None;
+                }
+            });
         });
-        ui.label(RichText::new("Scans with the objective on the microscope go first; for the next objective the queue stops and asks for it, so each objective is changed once.").weak().size(11.5));
+        if ui.button("Quick scan of every selection without a map").clicked() {
+            let ids: Vec<u32> = app.proj.sample().selections.iter().filter(|s| s.best_scan().is_none()).map(|s| s.id).collect();
+            for id in ids {
+                app.enqueue(id, Mode::Quick);
+            }
+        }
+        ui.label(RichText::new("Drag a row by its handle to change the order. Scans with the objective on the microscope go first; for the next objective the queue stops and asks for it. Kept with the project: nothing is lost if the program is closed.").weak().size(11.5));
         ui.separator();
+        // the scan running now
+        for j in &app.jobs {
+            let jb = j.lock().unwrap();
+            if jb.phase == crate::scan::Phase::Scanning {
+                let name = app.proj.sample().selections.iter().find(|s| s.id == jb.selection).map(|s| s.name.clone()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    crate::icons::paint(ui, if jb.pause { crate::icons::Icon::Pause } else { crate::icons::Icon::Play }, r, Color32::from_rgb(90, 210, 120));
+                    ui.label(RichText::new(format!("{} {name}", jb.mode.name())).strong());
+                    blocks(ui, jb.done as f32 / jb.total.max(1) as f32, 160.0, &format!("{} / {}", jb.done, jb.total));
+                });
+            }
+        }
         let sels = app.proj.sample().selections.clone();
-        let mut act: Option<(usize, i32)> = None;
-        egui::Grid::new("q").striped(true).num_columns(6).show(ui, |ui| {
-            for (k, t) in app.queue.iter().enumerate() {
-                let name = sels.iter().find(|s| s.id == t.selection).map(|s| s.name.clone()).unwrap_or_default();
-                ui.label(format!("{}.", k + 1));
-                ui.label(&t.objective);
+        let mut act: Option<(usize, Option<usize>)> = None; // (from, to) or remove
+        let mut dropped: Option<(usize, usize)> = None;
+        let n = app.queue.len();
+        for (k, t) in app.queue.iter().enumerate() {
+            let name = sels.iter().find(|s| s.id == t.selection).map(|s| s.name.clone()).unwrap_or_default();
+            let row = ui.horizontal(|ui| {
+                let id = ui.make_persistent_id(("qrow", k));
+                ui.dnd_drag_source(id, k, |ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                    crate::icons::paint(ui, crate::icons::Icon::Grip, r, Color32::GRAY);
+                })
+                .response
+                .on_hover_cursor(egui::CursorIcon::Grab);
+                ui.label(RichText::new(format!("{}.", k + 1)).weak());
+                ui.label(RichText::new(&t.objective).monospace());
                 ui.label(match &t.round {
-                    Some((_, k, of)) => format!("{} {name}, round {k}/{of}", t.mode.name()),
+                    Some((_, r, of)) => format!("{} {name}, round {r}/{of}", t.mode.name()),
                     None => format!("{} {name}", t.mode.name()),
                 });
-                ui.label(format!("{} frames, ~{}", t.frames, mmss(t.frames as f64 * app.sec_per_frame)));
-                ui.horizontal(|ui| {
-                    if ui.small_button("Up").clicked() {
-                        act = Some((k, -1));
-                    }
-                    if ui.small_button("Down").clicked() {
-                        act = Some((k, 1));
-                    }
-                    if ui.small_button("Remove").clicked() {
-                        act = Some((k, 0));
+                ui.label(RichText::new(format!("{} frames, ~{}", t.frames, mmss(t.frames as f64 * app.sec_per_frame))).weak());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::icons::button(ui, crate::icons::Icon::Close, "", Color32::GRAY).on_hover_text("take it out of the queue").clicked() {
+                        act = Some((k, None));
                     }
                 });
-                ui.end_row();
+            });
+            let r = row.response.interact(egui::Sense::hover());
+            if let Some(from) = r.dnd_hover_payload::<usize>() {
+                // where it would go: a line above or below this row
+                let below = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y > r.rect.center().y);
+                let y = if below { r.rect.bottom() + 2.0 } else { r.rect.top() - 2.0 };
+                if *from != k {
+                    ui.painter().hline(r.rect.x_range(), y, egui::Stroke::new(2.0, Color32::from_rgb(90, 160, 255)));
+                }
             }
-        });
+            if let Some(from) = r.dnd_release_payload::<usize>() {
+                let below = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y > r.rect.center().y);
+                let to = if below { k + 1 } else { k };
+                dropped = Some((*from, to));
+            }
+            if k + 1 < n {
+                ui.add_space(2.0);
+            }
+        }
         if app.queue.is_empty() {
             ui.label(RichText::new("Nothing waiting. Quick scan / Quality scan on a selection puts it here.").weak());
         }
-        if let Some((k, d)) = act {
-            match d {
-                0 => {
-                    app.queue.remove(k);
-                }
-                -1 if k > 0 => app.queue.swap(k, k - 1),
-                1 if k + 1 < app.queue.len() => app.queue.swap(k, k + 1),
-                _ => {}
+        if let Some((k, None)) = act {
+            app.queue.remove(k);
+        }
+        if let Some((from, to)) = dropped {
+            if from < app.queue.len() {
+                let t = app.queue.remove(from);
+                let to = if to > from { to - 1 } else { to };
+                app.queue.insert(to.min(app.queue.len()), t);
             }
         }
     });
@@ -1535,4 +1622,227 @@ pub fn summary_window(app: &mut App, ctx: &egui::Context) {
         ui.label(RichText::new("Green: within the target. Yellow: within it, but out of this setup's usual range (mean +- 3 sigma of earlier stitches with the same objective and mode). Red: out of the target. Crosses: needs the lattice (2 signed crosses) and the map loaded; measured where the map is drawn now.").weak().size(11.0));
     });
     app.summary_open = open;
+}
+
+
+const TEMPLATE_SAMPLE: &str = "## Substrate\n- \n\n## Crosses\n- \n\n## What lies on it\n- flakes: \n- crystals: \n- contacts: \n\n## To remember\n- \n";
+const TEMPLATE_SELECTION: &str = "## In this area\n- \n\n## Count\n- \n";
+const TEMPLATE_PROJECT: &str = "## Goal\n- \n\n## People\n- \n";
+
+/// The notes editor: Markdown, with a toolbar and a live preview; for the project, the sample or one
+/// selection. Everything written goes into the lab journal.
+pub fn notes_window(app: &mut App, ctx: &egui::Context) {
+    let Some(target) = app.notes else { return };
+    use crate::NoteTarget;
+    let title = match target {
+        NoteTarget::Project => format!("Notes: project {}", app.proj.name),
+        NoteTarget::Sample => format!("Notes: sample {}", app.proj.sample().name),
+        NoteTarget::Selection(id) => format!("Notes: {}", app.proj.sample().selections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default()),
+    };
+    let mut open = true;
+    let mut changed = false;
+    let preview = app.notes_preview;
+    let mut new_preview = preview;
+    let mut new_target = target;
+    egui::Window::new("Notes").open(&mut open).default_size([760.0, 520.0]).resizable(true).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.heading(&title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.checkbox(&mut new_preview, "Preview");
+                ui.selectable_value(&mut new_target, NoteTarget::Project, "Project");
+                ui.selectable_value(&mut new_target, NoteTarget::Sample, "Sample");
+            });
+        });
+        let text: &mut String = match target {
+            NoteTarget::Project => &mut app.proj.comment,
+            NoteTarget::Sample => &mut app.proj.samples[app.proj.active].comment,
+            NoteTarget::Selection(id) => match app.proj.samples[app.proj.active].selections.iter_mut().find(|s| s.id == id) {
+                Some(s) => &mut s.comment,
+                None => return,
+            },
+        };
+        let edit_id = ui.make_persistent_id(("notes_edit", format!("{target:?}")));
+        // the toolbar: wraps the selection (or inserts at the cursor)
+        let mut insert: Option<(&str, &str)> = None;
+        ui.horizontal(|ui| {
+            for (label, hint, a, b) in [
+                ("H", "heading", "## ", ""),
+                ("B", "bold", "**", "**"),
+                ("I", "italic", "*", "*"),
+                ("List", "list item", "- ", ""),
+                ("To do", "a box to tick", "- [ ] ", ""),
+                ("`", "code, numbers", "`", "`"),
+            ] {
+                let t = match label {
+                    "B" => RichText::new(label).strong(),
+                    "I" => RichText::new(label).italics(),
+                    _ => RichText::new(label),
+                };
+                if ui.add(egui::Button::new(t).min_size(egui::vec2(28.0, 24.0))).on_hover_text(hint).clicked() {
+                    insert = Some((a, b));
+                }
+            }
+            ui.separator();
+            if text.trim().is_empty() && ui.button("Fill in a template").on_hover_text("headings to fill: quicker than a blank page").clicked() {
+                *text = match target {
+                    NoteTarget::Project => TEMPLATE_PROJECT,
+                    NoteTarget::Sample => TEMPLATE_SAMPLE,
+                    NoteTarget::Selection(_) => TEMPLATE_SELECTION,
+                }
+                .to_string();
+                changed = true;
+            }
+            ui.label(RichText::new("Markdown: ## heading, **bold**, *italic*, - list, - [ ] to do").weak().size(11.0));
+        });
+        if let Some((a, b)) = insert {
+            let state = egui::TextEdit::load_state(ctx, edit_id);
+            let range = state.as_ref().and_then(|s| s.cursor.char_range());
+            let chars: Vec<char> = text.chars().collect();
+            let (mut i0, mut i1) = match range {
+                Some(r) => {
+                    let (p, q) = (r.primary.index.0, r.secondary.index.0);
+                    (p.min(q), p.max(q))
+                }
+                None => (chars.len(), chars.len()),
+            };
+            i0 = i0.min(chars.len());
+            i1 = i1.min(chars.len());
+            // line prefixes go at the line's start
+            if b.is_empty() {
+                while i0 > 0 && chars[i0 - 1] != '\n' {
+                    i0 -= 1;
+                }
+                i1 = i1.max(i0);
+            }
+            let before: String = chars[..i0].iter().collect();
+            let mid: String = chars[i0..i1].iter().collect();
+            let after: String = chars[i1..].iter().collect();
+            *text = format!("{before}{a}{mid}{b}{after}");
+            changed = true;
+            if let Some(mut st) = state {
+                let c = i0 + a.chars().count() + mid.chars().count();
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(c))));
+                st.store(ctx, edit_id);
+            }
+        }
+        ui.separator();
+        let avail = ui.available_size();
+        ui.horizontal_top(|ui| {
+            let w = if preview { (avail.x - 16.0) / 2.0 } else { avail.x };
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                egui::ScrollArea::vertical().id_salt("notes_src").max_height(avail.y - 8.0).show(ui, |ui| {
+                    let r = ui.add_sized([w, (avail.y - 12.0).max(200.0)], egui::TextEdit::multiline(text).id(edit_id).font(egui::TextStyle::Monospace).desired_width(w).lock_focus(true));
+                    changed |= r.changed();
+                });
+            });
+            if preview {
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    egui::ScrollArea::vertical().id_salt("notes_view").max_height(avail.y - 8.0).show(ui, |ui| {
+                        markdown(ui, text);
+                    });
+                });
+            }
+        });
+    });
+    app.notes_preview = new_preview;
+    if new_target != target {
+        app.notes = Some(new_target);
+    }
+    if changed {
+        app.changed();
+        app.note_edited = true;
+    }
+    if !open {
+        app.notes = None;
+        if app.note_edited {
+            app.note_edited = false;
+            app.act("notes", serde_json::json!({"on": format!("{target:?}")}));
+        }
+    }
+}
+
+/// A small Markdown renderer: headings, lists, to-dos, **bold**, *italic*, `code`.
+pub fn markdown(ui: &mut egui::Ui, text: &str) {
+    let body = ui.style().text_styles.get(&egui::TextStyle::Body).map(|f| f.size).unwrap_or(14.0);
+    let inline = |ui: &mut egui::Ui, s: &str, size: f32, strong: bool| {
+        let mut job = egui::text::LayoutJob::default();
+        let color = ui.visuals().text_color();
+        let mut rest = s;
+        let fmt = |b: bool, i: bool, code: bool| egui::TextFormat {
+            font_id: if code { egui::FontId::monospace(size * 0.95) } else { egui::FontId::proportional(size) },
+            color: if b || strong { ui.visuals().strong_text_color() } else { color },
+            italics: i,
+            background: if code { Color32::from_gray(45) } else { Color32::TRANSPARENT },
+            ..Default::default()
+        };
+        while !rest.is_empty() {
+            let next = ["**", "*", "`"].iter().filter_map(|m| rest.find(m).map(|p| (p, *m))).min_by_key(|x| x.0);
+            match next {
+                Some((p, m)) => {
+                    if p > 0 {
+                        job.append(&rest[..p], 0.0, fmt(false, false, false));
+                    }
+                    let after = &rest[p + m.len()..];
+                    match after.find(m) {
+                        Some(q) if q > 0 => {
+                            job.append(&after[..q], 0.0, fmt(m == "**", m == "*", m == "`"));
+                            rest = &after[q + m.len()..];
+                        }
+                        _ => {
+                            job.append(m, 0.0, fmt(false, false, false));
+                            rest = after;
+                        }
+                    }
+                }
+                None => {
+                    job.append(rest, 0.0, fmt(false, false, false));
+                    rest = "";
+                }
+            }
+        }
+        job.wrap.max_width = ui.available_width();
+        ui.label(job);
+    };
+    for line in text.lines() {
+        let t = line.trim_end();
+        let s = t.trim_start();
+        if s.is_empty() {
+            ui.add_space(4.0);
+        } else if let Some(h) = s.strip_prefix("### ") {
+            inline(ui, h, body * 1.05, true);
+        } else if let Some(h) = s.strip_prefix("## ") {
+            ui.add_space(4.0);
+            inline(ui, h, body * 1.2, true);
+        } else if let Some(h) = s.strip_prefix("# ") {
+            ui.add_space(6.0);
+            inline(ui, h, body * 1.4, true);
+        } else if let Some(r) = s.strip_prefix("- [ ] ").or_else(|| s.strip_prefix("* [ ] ")) {
+            ui.horizontal_wrapped(|ui| {
+                let (b, _) = ui.allocate_exact_size(egui::vec2(body, body), egui::Sense::hover());
+                ui.painter().rect_stroke(b.shrink(2.0), 2.0, egui::Stroke::new(1.4, Color32::GRAY), egui::StrokeKind::Middle);
+                inline(ui, r, body, false);
+            });
+        } else if let Some(r) = s.strip_prefix("- [x] ").or_else(|| s.strip_prefix("- [X] ")) {
+            ui.horizontal_wrapped(|ui| {
+                let (b, _) = ui.allocate_exact_size(egui::vec2(body, body), egui::Sense::hover());
+                let g = Color32::from_rgb(90, 210, 120);
+                ui.painter().rect_stroke(b.shrink(2.0), 2.0, egui::Stroke::new(1.4, g), egui::StrokeKind::Middle);
+                let c = b.center();
+                ui.painter().line_segment([c + egui::vec2(-body * 0.22, 0.0), c + egui::vec2(-body * 0.05, body * 0.18)], egui::Stroke::new(1.8, g));
+                ui.painter().line_segment([c + egui::vec2(-body * 0.05, body * 0.18), c + egui::vec2(body * 0.25, -body * 0.2)], egui::Stroke::new(1.8, g));
+                inline(ui, r, body, false);
+            });
+        } else if let Some(r) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(((t.len() - s.len()) as f32) * 4.0);
+                ui.label("•");
+                inline(ui, r, body, false);
+            });
+        } else {
+            inline(ui, s, body, false);
+        }
+    }
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.33
+- Queue: Pause stops the scan running between two frames (the stage stays) and holds the queue, Resume goes on from there; Stop; drag a row by its handle to reorder; icons drawn by the program (no icon font needed).
+- The queue is kept in the project (project.json): after closing or a crash it is back at the next start, and a scan cut short is put back at the top, paused. The view and the arrows are kept per project too.
+- Notes in Markdown on the project, the sample and every selection: an editor with a toolbar, a live preview and templates; the first line shows in the selection's card.
+- Lab journal with every export (Settings → Lab journal, on by default): journal/journal.pdf and journal.md, in historical order: the sample, every scan with its map, the 3D surface from the autofocus, the quality numbers, the objects found (size, square of the drawing), the notes; the lattice, alignment and exports between them; charts of object sizes, a timeline and where the time went. Made by journal.py with MStitch's Python (matplotlib and reportlab are now installed with MStitch).
+- activity.jsonl in the project: one line per action (selections, scans queued / started / done with their times, crosses signed, align, export, calibrations, pauses, notes) and the time spent in each tool: the journal's history and the statistics for making the work faster.
+- mc-operator introduces itself to the server as user@PC.
+- mc-server: a log file of every day next to the exe (logs/mc-server-YYYY-MM-DD.log; --log FILE elsewhere, --no-log-file none); who joined and left with their role, user@PC and address, how long they stayed and what they did (commands, frames, moves), who took and gave back control, who is online after each change.
+
 ## 0.6.32
 - Autofocus, three ways (Settings, with Autofocus on): **Fast** (only clearly blurred frames, climbing in z), **Precise** (default: also every 4th frame and at any drop below 90 %: 5 frames half a depth of field apart from the top down, the peak from a Gaussian through the best three, approached from below), **Stacked** (Precise, and 3 frames per place merged cell by cell from the sharpest). Steps from the objective's depth of field (10x about 9.7 um, 50x about 1.1 um).
 - Sharpness is now Tenengrad: the squared Sobel gradient of the full-resolution green plane above the sensor's noise (Immerkaer), over the most detailed quarter of the frame; it was the variance of the Laplacian at half resolution, which noise flattened. The default for "blurred below" is 80 % (was 50 %).

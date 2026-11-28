@@ -157,12 +157,25 @@ fn install(st: &Arc<Mutex<State>>, want: &str, wheel: Option<String>) -> Result<
         Some(u) => format!("mstitch[cuda] @ {u}"),
         None => format!("mstitch[cuda] @ git+https://github.com/{REPO}"), // no wheel: built here (needs a compiler)
     };
-    let out = command(&uv).args(["pip", "install", "--upgrade", "--python", &py.display().to_string(), &spec]).env("UV_PYTHON_INSTALL_DIR", &env_dir).output().map_err(|e| e.to_string())?;
+    // matplotlib and reportlab too: the lab journal is drawn and set with them
+    let out = command(&uv).args(["pip", "install", "--upgrade", "--python", &py.display().to_string(), &spec, "matplotlib", "reportlab"]).env("UV_PYTHON_INSTALL_DIR", &env_dir).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("uv pip install: {}", err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("")));
     }
     Ok(())
+}
+
+/// matplotlib and reportlab in the copy here (for the lab journal), if an older install lacks them.
+fn journal_tools(st: &Arc<Mutex<State>>) -> Result<(), String> {
+    let py = venv_python().display().to_string();
+    if run(&py, &["-c", "import matplotlib, reportlab"]).is_ok() {
+        return Ok(());
+    }
+    st.lock().unwrap().stage = "lab journal: installing matplotlib, reportlab".into();
+    let uv = uv(st)?;
+    let out = command(&uv).args(["pip", "install", "--python", &py, "matplotlib", "reportlab"]).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err("matplotlib / reportlab could not be installed".into()) }
 }
 
 /// Check, and install or update when needed, in the background. `cmd`: the command in Settings.
@@ -183,7 +196,10 @@ pub fn start(cmd: String, force: bool) -> Arc<Mutex<State>> {
                 _ => {
                     let (l, wheel) = latest.clone()?;
                     match &here {
-                        Some(v) if !newer(&l, v) && !force => Ok((managed_command(), format!("MStitch {v}, up to date"))),
+                        Some(v) if !newer(&l, v) && !force => {
+                            journal_tools(&s2)?;
+                            Ok((managed_command(), format!("MStitch {v}, up to date")))
+                        }
                         _ => {
                             install(&s2, &l, wheel)?;
                             let now = version(&managed_command()).ok_or("installed, but it does not start")?;

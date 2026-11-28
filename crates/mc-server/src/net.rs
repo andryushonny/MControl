@@ -50,6 +50,12 @@ pub struct Session {
     pub refetch_ns: AtomicU64,
     pub rtt_us: AtomicU64,
     pub since: u64,
+    /// what this client did: commands run, frames taken, moves (for the line when it leaves)
+    pub n_cmds: AtomicU64,
+    pub n_snaps: AtomicU64,
+    pub n_moves: AtomicU64,
+    /// when it took control (operators), ns
+    pub control_since: AtomicU64,
 }
 
 impl Session {
@@ -70,6 +76,18 @@ impl Session {
 }
 
 /// "operator NAME 1.2.3.4", coloured; the one way a client is named in the log.
+/// A duration the way people say it: 42 s, 7 min 12 s, 2 h 05 min.
+pub fn span(s: f64) -> String {
+    let s = s.max(0.0).round() as u64;
+    if s < 60 {
+        format!("{s} s")
+    } else if s < 3600 {
+        format!("{} min {:02} s", s / 60, s % 60)
+    } else {
+        format!("{} h {:02} min", s / 3600, (s % 3600) / 60)
+    }
+}
+
 pub fn who(role: Role, name: &str, addr: &SocketAddr) -> String {
     let (c, r) = match role {
         Role::Operator => (GREEN, "operator"),
@@ -318,6 +336,10 @@ impl Server {
             refetch_ns: AtomicU64::new(0),
             rtt_us: AtomicU64::new(0),
             since: now_ns(),
+            n_cmds: AtomicU64::new(0),
+            n_snaps: AtomicU64::new(0),
+            n_moves: AtomicU64::new(0),
+            control_since: AtomicU64::new(0),
         });
         if role == Role::Operator {
             let mut l = self.lease.lock().unwrap();
@@ -332,7 +354,11 @@ impl Server {
             *l = Some(sess.clone());
         }
         self.sessions.lock().unwrap().push(sess.clone());
-        info!("NET", "{}  connected", sess.who());
+        info!("NET", "→ {}  joined{}", sess.who(), if role == Role::Operator { ", takes control" } else { "" });
+        if role == Role::Operator {
+            sess.control_since.store(now_ns(), Ordering::Relaxed);
+        }
+        info!("NET", "  online now: {}", self.online());
         let mut reply = json!({"session": sess.id, "role": role.name(), "server": self.info(), "t_server": now_ns()});
         if role == Role::Operator {
             reply["lease_key"] = json!(sess.lease_key); // to hand to an assistant on another PC
@@ -384,7 +410,19 @@ impl Server {
                 false
             }
         };
-        info!("NET", "{}  {} after {:.0} s", sess.who(), why, (now_ns() - sess.since) as f64 / 1e9);
+        let n = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        info!(
+            "NET",
+            "← {}  {} after {}: {} commands, {} frames taken, {} moves{}",
+            sess.who(),
+            why,
+            span((now_ns() - sess.since) as f64 / 1e9),
+            n(&sess.n_cmds),
+            n(&sess.n_snaps),
+            n(&sess.n_moves),
+            if was_op { "; control free" } else { "" }
+        );
+        info!("NET", "  online now: {}", self.online());
         self.event("client", client_json(sess, why));
         if was_op {
             self.safe_stop("operator gone");
@@ -409,6 +447,22 @@ impl Server {
         });
     }
 
+    /// Who is connected: the operator in control, then the others.
+    fn online(&self) -> String {
+        let ss = self.sessions.lock().unwrap();
+        let holder = self.lease.lock().unwrap().clone();
+        if ss.is_empty() {
+            return "nobody".into();
+        }
+        ss.iter()
+            .map(|x| {
+                let ctl = holder.as_ref().is_some_and(|h| Arc::ptr_eq(h, x));
+                format!("{}{} {} ({})", if ctl { "★ " } else { "" }, x.role.name(), x.name, x.addr.ip())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn info(&self) -> Value {
         json!({"name": self.cfg.name, "version": mc_proto::VERSION, "camera": *self.cam.info.lock().unwrap(),
                "camera_ok": self.cam.ok.load(Ordering::Relaxed), "stage": self.stage.status(), "controller": self.stage.port,
@@ -418,6 +472,18 @@ impl Server {
     fn command(self: Arc<Self>, sess: &Arc<Session>, v: Value, t2: u64) {
         let id = v["id"].clone();
         let cmd = v["cmd"].as_str().unwrap_or("").to_string();
+        if !matches!(cmd.as_str(), "ping" | "status" | "telemetry" | "camera_state" | "history" | "queued" | "subscribe" | "want") {
+            sess.n_cmds.fetch_add(1, Ordering::Relaxed);
+            match cmd.as_str() {
+                "snap" => {
+                    sess.n_snaps.fetch_add(1, Ordering::Relaxed);
+                }
+                "goto" | "move" => {
+                    sess.n_moves.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
         // read-only commands: everybody
         match cmd.as_str() {
             "ping" => {
@@ -527,6 +593,7 @@ impl Server {
                 if l.as_ref().map_or(false, |h| Arc::ptr_eq(h, sess)) {
                     *l = None;
                     drop(l);
+                    info!("NET", "☆ {}  gave control back after {}", sess.who(), span((now_ns() - sess.control_since.load(Ordering::Relaxed)) as f64 / 1e9));
                     self.safe_stop("operator left");
                     self.event("operator", json!({"name": null}));
                 }
@@ -561,6 +628,7 @@ impl Server {
             }
             "release" if sess.role == Role::Operator => {
                 *self.lease.lock().unwrap() = None;
+                info!("NET", "☆ {}  gave control back after {}", sess.who(), span((now_ns() - sess.control_since.load(Ordering::Relaxed)) as f64 / 1e9));
                 let n = self.next_n.fetch_add(1, Ordering::SeqCst) + 1;
                 self.report(sess, &cmd, &v, Ok(&json!({})), 0.0, n);
                 self.event("operator", json!({"name": null}));

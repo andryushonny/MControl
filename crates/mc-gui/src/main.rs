@@ -11,6 +11,9 @@ mod export;
 mod focus;
 mod flat;
 mod geom;
+mod activity;
+mod journal;
+mod icons;
 mod keys;
 mod mstitch_setup;
 mod litho;
@@ -65,7 +68,7 @@ pub enum Tool {
 }
 
 /// A scan waiting in the queue.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Task {
     pub selection: u32,
     pub mode: project::Mode,
@@ -73,6 +76,14 @@ pub struct Task {
     pub frames: usize,
     /// a round of a quality scan in several: (group, round, of)
     pub round: Option<(String, usize, usize)>,
+}
+
+/// What the notes editor is open on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoteTarget {
+    Project,
+    Sample,
+    Selection(u32),
 }
 
 pub struct ExportState {
@@ -158,6 +169,19 @@ pub struct App {
     pub hand_key: String,
     /// MStitch being checked / installed / updated in the background
     pub mstitch_note: String,
+    /// who works here (user@PC), as the server sees it
+    pub link_name: String,
+    /// time in each tool, for the statistics
+    pub clock: activity::Clock,
+    /// the queue as last saved (saved again when it changes)
+    pub queue_sig: String,
+    /// the notes editor open on this (project, sample, a selection)
+    pub notes: Option<NoteTarget>,
+    pub notes_preview: bool,
+    /// notes changed since the editor opened (logged when it closes)
+    pub note_edited: bool,
+    /// signed crosses last logged
+    pub lattice_logged: usize,
     pub mstitch_setup: Option<std::sync::Arc<std::sync::Mutex<mstitch_setup::State>>>,
     pub hand_note: Option<(String, bool)>,
     pub capturing: Option<keys::Act>,
@@ -206,8 +230,13 @@ impl App {
             Ok(p) => (p, String::new()),
             Err(e) => (Project::new(&folder), e),
         };
-        let name = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "operator".into());
-        let link = Link::start(cc.egui_ctx.clone(), address.clone(), name);
+        // who is at the microscope, as the server's log says it: user@PC
+        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "operator".into());
+        let name = match std::env::var("USERNAME").or_else(|_| std::env::var("USER")) {
+            Ok(u) if !u.is_empty() => format!("{u}@{host}"),
+            _ => host,
+        };
+        let link = Link::start(cc.egui_ctx.clone(), address.clone(), name.clone());
         let (load_tx, load_rx) = channel();
         let mut app = App {
             link,
@@ -262,6 +291,13 @@ impl App {
             hand_key: String::new(),
             mstitch_setup: None,
             mstitch_note: String::new(),
+            link_name: name.clone(),
+            clock: activity::Clock::new("Explore"),
+            queue_sig: String::new(),
+            notes: None,
+            notes_preview: true,
+            note_edited: false,
+            lattice_logged: 0,
             hand_note: None,
             capturing: None,
             flat_job: None,
@@ -283,6 +319,26 @@ impl App {
         };
         app.fit = app.proj.sample().extent().is_some();
         app.link.state.lock().unwrap().look = Some((app.proj.optics().clone(), app.proj.wb));
+        // the queue as it was (closed or crashed): scans cut short go first again, and the queue waits for Resume
+        app.queue = app.proj.queue.clone();
+        app.paused = app.proj.queue_paused;
+        let cut: Vec<Task> = std::mem::take(&mut app.proj.running);
+        if !cut.is_empty() {
+            for t in cut.into_iter().rev() {
+                if !app.queue.contains(&t) {
+                    app.queue.insert(0, t);
+                }
+            }
+            app.paused = true;
+            app.queue_open = true;
+            app.message = "scans cut short last time are back in the queue: Queue → Resume to go on".into();
+        }
+        // this project's own view and arrows, if it has them
+        if let Some(v) = app.proj.view.clone() {
+            app.apply_view(&v);
+        }
+        app.queue_sig = app.queue_signature();
+        app.act("session start", json!({"version": mc_proto::VERSION}));
         app
     }
 
@@ -470,6 +526,7 @@ impl App {
                 max,
                 if rms > 0.5 { ": the map itself is not true (scale, drift): Stitch again (crosses pinned), Summary, Correct um/px" } else { "" }
             );
+            self.act("fit all crosses", json!({"crosses": all.len(), "rms_um": rms, "max_um": max}));
         }
         self.changed();
     }
@@ -523,6 +580,9 @@ impl App {
             }
         }
         self.message = if report.is_empty() { "no stitched maps to align".into() } else { format!("Align: {}", report.join("; ")) };
+        if !report.is_empty() {
+            self.act("aligned", json!({"maps": report.join("; ")}));
+        }
         self.changed();
     }
 
@@ -650,6 +710,7 @@ impl App {
         match r {
             Ok((a, k)) => {
                 self.proj.optics_mut().scale_per_um = a;
+                self.act("calibrated", json!({"kind": "scale vs focus", "objective": self.proj.optics().objective, "ppm_per_um": a * 1e6}));
                 self.message = format!(
                     "scale vs focus for {}: {:+.1} ppm per um (px/um {:.5}, {:.5}, {:.5} at -dz, 0, +dz); each frame of a scan is corrected to the scan's start",
                     self.proj.optics().objective, a * 1e6, k[0], k[1], k[2]
@@ -680,6 +741,7 @@ impl App {
                 match f.save(&self.proj.path(&name)) {
                     Ok(()) => {
                         self.message = format!("flat field for {}: the edges get up to {:.0} % brighter; used for live pictures and scans from now on", self.proj.optics().objective, (1.0 / f.min as f64 - 1.0) * 100.0);
+                        self.act("calibrated", json!({"kind": "flat field", "objective": self.proj.optics().objective}));
                         let o = self.proj.optics_mut();
                         o.flat = Some(Arc::new(f));
                         o.flat_file = Some(name);
@@ -717,6 +779,7 @@ impl App {
                     self.proj.optics_mut().k3 = f.k3;
                     self.proj.optics_mut().p = f.p;
                     self.proj.optics_mut().calib_rms_px = Some(f.rms_px);
+                    self.act("calibrated", json!({"kind": "optics", "objective": self.proj.optics().objective, "k": f.k, "rms_px": f.rms_px}));
                     self.proj.optics_mut().profile_path = None;
                     self.message = format!(
                         "optics calibrated on {} features: {:.4} um/px, distortion k1 {:+.4} k2 {:+.4} k3 {:+.4} p1 {:+.5} p2 {:+.5}; residual {:.2} px (without distortion {:.2} px)",
@@ -835,7 +898,20 @@ impl App {
                 summary::write(&jb.map_dir, &v);
             }
             let group = jb.variant.as_ref().map(|v| v.group.clone());
+            let round = jb.variant.as_ref().map(|v| v.round);
+            let what = match &jb.phase {
+                scan::Phase::Done => "scan done",
+                scan::Phase::Failed(_) => "scan failed",
+                _ => "scan stopped",
+            };
+            let sel_name = self.proj.sample().selections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+            self.act(what, json!({"selection": sel_name, "selection_id": id, "mode": jb.mode.name(), "frames": jb.done, "scan_s": jb.scan_s,
+                "stitch_s": jb.stitch_at.map(|t| t.elapsed().as_secs_f64()), "map": entry.map, "note": entry.note}));
+            let mode = jb.mode;
             drop(jb);
+            if let Some(k) = self.proj.running.iter().position(|t| t.selection == id && t.mode == mode && t.round.as_ref().map(|r| r.1) == round) {
+                self.proj.running.remove(k);
+            }
             self.finished = Some(chrono::Local::now().format("%H:%M").to_string());
             if let Some(s) = self.proj.selection_mut(id) {
                 // a new map: Align's correction was for the old one
@@ -888,6 +964,57 @@ impl App {
             }
         }
         v
+    }
+
+    /// Pause (the scan running waits between two frames, the queue waits) or go on.
+    pub fn set_pause(&mut self, p: bool) {
+        self.paused = p;
+        for j in &self.jobs {
+            j.lock().unwrap().pause = p;
+        }
+        self.act(if p { "paused" } else { "resumed" }, json!({}));
+    }
+
+    /// One line in the project's activity.jsonl (the lab journal's history and the statistics).
+    pub fn act(&self, what: &str, extra: serde_json::Value) {
+        let mut v = extra;
+        if !v.is_object() {
+            v = json!({});
+        }
+        v["sample"] = json!(self.proj.sample().name);
+        v["user"] = json!(self.link_name.clone());
+        activity::log(&self.proj.folder, what, v);
+    }
+
+    pub fn queue_signature(&self) -> String {
+        format!("{:?}{}", self.queue, self.paused)
+    }
+
+    /// The view and arrows of this project, as saved in it.
+    fn view_json(&self) -> serde_json::Value {
+        json!({"flip_x": self.flip_x, "flip_y": self.flip_y, "swap": self.swap, "arrow_swap": self.arrow_swap,
+               "arrow_rev_x": self.arrow_rev_x, "arrow_rev_y": self.arrow_rev_y, "arrow_dirs": self.arrow_dirs,
+               "view_rot": self.view_rot, "arrows_move_stage": self.arrows_move_stage, "arrow_frac": self.arrow_frac})
+    }
+
+    pub fn apply_view(&mut self, v: &serde_json::Value) {
+        let b = |k: &str, d: bool| v[k].as_bool().unwrap_or(d);
+        self.flip_x = b("flip_x", self.flip_x);
+        self.flip_y = b("flip_y", self.flip_y);
+        self.swap = b("swap", self.swap);
+        self.arrow_swap = b("arrow_swap", self.arrow_swap);
+        self.arrow_rev_x = b("arrow_rev_x", self.arrow_rev_x);
+        self.arrow_rev_y = b("arrow_rev_y", self.arrow_rev_y);
+        self.arrows_move_stage = b("arrows_move_stage", self.arrows_move_stage);
+        if let Ok(d) = serde_json::from_value(v["arrow_dirs"].clone()) {
+            self.arrow_dirs = d;
+        }
+        if let Some(r) = v["view_rot"].as_i64() {
+            self.view_rot = r as _;
+        }
+        if let Some(f) = v["arrow_frac"].as_f64() {
+            self.arrow_frac = f as _;
+        }
     }
 
     /// MStitch checked at start (installed or updated when needed) and on Settings' button.
@@ -1084,6 +1211,10 @@ impl App {
         let job = scan::start(self.link.clone(), id, project::Mode::Quality, sel.rect, s, self.proj.path(&format!("{base_dir}/frames")), self.proj.path(&format!("{base_dir}/map")));
         self.jobs.push(job);
         self.message = format!("{}: quality round {k} of {of}", sel.name);
+        let objective = self.proj.optics_of(&sel).objective.clone();
+        self.proj.running.push(Task { selection: id, mode: project::Mode::Quality, objective: objective.clone(), frames: self.frames_for(&sel, project::Mode::Quality), round: Some((group.clone(), k, of)) });
+        self.act("scan start", json!({"selection": sel.name, "selection_id": id, "mode": "Quality", "objective": objective, "round": k, "of": of}));
+        self.changed();
     }
 
     /// All rounds of a group done: each metric ranks the rounds (best 1), the ranks are averaged (the crosses' and
@@ -1175,6 +1306,10 @@ impl App {
         let s = self.scan_settings(&sel, mode);
         let job = scan::start(self.link.clone(), id, mode, sel.rect, s, self.proj.path(&format!("{base}/frames")), self.proj.path(&format!("{base}/map")));
         self.jobs.push(job);
+        let objective = self.proj.optics_of(&sel).objective.clone();
+        self.proj.running.push(Task { selection: id, mode, objective: objective.clone(), frames: self.frames_for(&sel, mode), round: None });
+        self.act("scan start", json!({"selection": sel.name, "selection_id": id, "mode": mode.name(), "objective": objective}));
+        self.changed();
     }
 
     /// Frames a scan of this selection takes, with its objective.
@@ -1205,6 +1340,7 @@ impl App {
             }
         }
         self.group_queue();
+        self.act("queued", json!({"selection": sel.name, "selection_id": id, "mode": mode.name(), "frames": n, "rounds": rounds}));
     }
 
     /// Objectives in blocks: the one on the microscope first, the others in the order they came in.
@@ -1454,6 +1590,17 @@ impl App {
         let extent = items.iter().skip(1).fold(items[0].2, |r, it| r.union(&it.2));
         let st = Arc::new(Mutex::new(ExportState { done: 0, total: items.len(), stage: "cutting".into(), result: None }));
         self.export = Some(st.clone());
+        let names: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
+        self.act("export", json!({"selections": names.join(", "), "dir": out.strip_prefix(&self.proj.folder).unwrap_or(&out).display().to_string()}));
+        // the lab journal, with the Python that runs MStitch (it has matplotlib and reportlab)
+        let journal = self.proj.scan.journal.then(|| {
+            let parts = mstitch_setup::split(&self.proj.scan.mstitch);
+            let py: Vec<String> = match parts.iter().position(|p| p == "-m") {
+                Some(i) if i > 0 => parts[..i].to_vec(),
+                _ => vec!["python".into()],
+            };
+            (py, self.proj.folder.clone(), self.proj.active)
+        });
         std::thread::spawn(move || {
             let r = (|| -> Result<PathBuf, String> {
                 let mut layers = vec![];
@@ -1469,6 +1616,12 @@ impl App {
                 st.lock().unwrap().stage = "drawing".into();
                 let path = out.join("drawing.dxf");
                 export::write_dxf(&path, &lat, orient, &layers, &extent)?;
+                if let Some((py, folder, sample)) = &journal {
+                    st.lock().unwrap().stage = "lab journal".into();
+                    if let Err(e) = crate::journal::write(py, folder, &out, *sample) {
+                        st.lock().unwrap().stage = format!("lab journal: {e}");
+                    }
+                }
                 st.lock().unwrap().stage = "zipping".into();
                 export::zip_folder(&out)?;
                 Ok(path)
@@ -1563,9 +1716,27 @@ impl eframe::App for App {
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
+        panels::notes_window(self, ui.ctx());
         panels::objective_hint(self, ui.ctx());
+        // the queue kept with the project; time in each tool
+        let sig = self.queue_signature();
+        if sig != self.queue_sig {
+            self.queue_sig = sig;
+            self.dirty = true;
+        }
+        let tool = match self.tool {
+            Tool::Explore => "Explore",
+            Tool::Select => "Select",
+            Tool::Lattice => "Lattice",
+            _ => "other tool",
+        };
+        let folder = self.proj.folder.clone();
+        self.clock.switch(&folder, tool);
         if self.dirty {
             self.dirty = false;
+            self.proj.queue = self.queue.clone();
+            self.proj.queue_paused = self.paused;
+            self.proj.view = Some(self.view_json());
             if let Err(e) = self.proj.save() {
                 self.message = format!("cannot save the project: {e}");
             }
