@@ -1,91 +1,191 @@
-# MControl
+<p align="center"><img src="docs/img/logo.png" width="150" alt="MControl"></p>
 
-Control an **Optosky ATR8300** microscope (stage, focus, light, laser, TEC) and its **MindVision** camera over the network, from Python.
+<h1 align="center">MControl</h1>
+
+<p align="center"><b>From a microscope to a lithography-ready AutoCAD drawing, automatically.</b><br>
+Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
+
+---
+
+**The problem.** Before writing new structures by lithography on a chip, you need a precise picture of what is already there: flakes, crystals, earlier layers, all placed against the chip's numbered alignment crosses. Until now this meant hours of manual work: moving the stage by hand across the surface, choosing the interesting places, photographing them frame by frame, and then fitting the photos together and onto the drawing in AutoCAD by eye, one photo at a time.
+
+**What MControl does.** You draw a rectangle on the map, and MControl scans it, keeps it in focus, stitches the frames into one map, finds the alignment crosses, puts the map onto the lithography drawing and writes a DXF: the photos cut into the drawing's squares, each on its real crosses, on its own layer, over the original drawing. Typical accuracy on a real chip: **0.4 µm rms, under 1 µm worst case**, against a 200 µm cross pitch.
+
+![mc-operator with a stitched map and the lattice of crosses](docs/img/operator.png)
+
+## Contents
+- [What is in the box](#what-is-in-the-box)
+- [Quick start](#quick-start)
+- [How to scan a sample, step by step](#how-to-scan-a-sample-step-by-step)
+- [User guide: the operator program](#user-guide-the-operator-program)
+- [How the stitching reaches a micron](#how-the-stitching-reaches-a-micron)
+- [The drawing for AutoCAD](#the-drawing-for-autocad)
+- [Summary: how well a stitch went](#summary-how-well-a-stitch-went)
+- [How the server works](#how-the-server-works) · [Python API](#python-api) · [Network and security](#network-and-security) · [Errors](#errors) · [Protocol](#protocol-for-other-languages) · [Build and test](#build-and-test)
+- [Contact](#contact)
+
+## What is in the box
+
+| Program | Where | What |
+|---|---|---|
+| `mc-server.exe` | PC 1, at the microscope | Drives the stage, focus, light, laser and camera; sends frames over the network; keeps the instrument safe |
+| `mc-operator.exe` | PC 2, the operator | The program you work in: map, selections, scans, lattice of crosses, export to DXF |
+| [MStitch](https://github.com/andryushonny/MStitch) | PC 2 | The stitcher (C++ / CUDA, Python module) that `mc-operator` calls for every scan |
+| `mcontrol` (Python) | any PC | The same microscope from your own scripts and notebooks |
+| Web page | any browser in the lab | Live picture and what the operator is doing, read only |
 
 ![Who runs what](docs/img/architecture.png)
 
-* **One exe** on the microscope PC, nothing to install there apart from the MindVision SDK. A colour log shows who is connected and what is sent.
-* **Full resolution, fast.** Bayer frames go out without colour conversion; PC 1 only packs them (lossless, or JPEG when the link is slow) so even a weak cable gives 10–20 fps. Each frame carries the stage position at mid-exposure and the time on the shared clock.
-* **One operator, many viewers.** The operator holds a lease. Viewers are read-only and get JPEG previews at up to 30 fps (25 by default), encoded once per frame and shared by all of them; 5 viewers at a time by default (`--max-viewers`). Every action of the operator is sent to all clients as an event, so viewers see what is done, by whom, and what came out.
-* **Local network by default.** Only local addresses may connect unless you say otherwise; see [Network and security](#network-and-security).
-* **Keeps its devices.** While it runs, PC 1 holds the controller and the camera: the controller is checked every 2 s and reopened if the cable was pulled or it was switched off and on (light and motors come back, the laser stays off); a camera that stops sending frames is opened again with the operator's exposure and gain; Windows is kept from sleeping. For USB devices that doze off, switch off *USB selective suspend* in the Windows power plan.
-* **Safe.** If the operator goes silent, the stage stops and the laser goes off. A separate guard process does the same over COM if the server itself hangs or dies.
-* **Stable client.** The Python client finds the server and remembers it, and reconnects by itself. It repeats a command after a reconnect only when repeating is harmless (`goto`, settings, reads); relative moves are never repeated.
-
 ## Quick start
 
-**PC 1: the microscope PC**
+**1. PC 1, the microscope PC**
 1. Install the MindVision SDK (`MindVision Platform Setup`, <https://www.mindvision.com.cn>).
 2. Close the Optosky software: it holds the COM port and the camera.
-3. Download `mc-server.exe` from [Releases](../../releases) and run it:
+3. Download `mc-server.exe` from [Releases](../../releases) and run it. It finds the controller and the camera by itself and prints its addresses:
+
+   ![mc-server](docs/img/server-log.png)
+
    ```
    mc-server.exe                  # finds the controller on its own
    mc-server.exe --port COM4      # or name the port
-   mc-server.exe --sim            # simulator, no hardware
-   mc-server.exe --help
+   mc-server.exe --sim            # simulator: no hardware, for trying things out
    ```
-   Ctrl+C stops it. Before exiting it stops the stage and switches off the laser, motors and light.
+   Ctrl+C stops it; before exiting it stops the stage and switches the laser, motors and light off.
 
-   ![mc-server log](docs/img/server-log.png)
+**2. PC 2, the operator**
+1. Install [uv](https://docs.astral.sh/uv/) and Python ≥ 3.10; for MStitch also the *Visual Studio Build Tools* ("Desktop development with C++").
+2. Install MStitch into the Python that `mc-operator` calls (Settings → *MStitch command*, by default `python -m mstitch`); the same line again updates it:
+   ```
+   python -m pip install --upgrade "mstitch[cuda] @ git+https://github.com/andryushonny/MStitch"
+   python -m mstitch --help
+   ```
+3. Download `mc-operator.exe` from [Releases](../../releases) and run it. It finds the server on the local network (or type its address in Settings → *Server*). The status bar turns green: *Connected*.
 
-**PC 2: the operator** (with [uv](https://docs.astral.sh/uv/))
-```
-git clone https://github.com/andryushonny/MControl && cd MControl
-uv sync                                    # .venv with mcontrol + numpy, pillow, jupyter, pytest
-uv run jupyter lab example.ipynb            # the walk-through
-uv run python my_script.py                 # your own scripts
-```
-To use it from another uv project: `uv add "mcontrol @ git+https://github.com/andryushonny/MControl"`.
-```python
-from mcontrol import Microscope
+**3. The two PCs.** Any local network works. The simplest and fastest is a direct cable with fixed addresses, e.g. PC 1 `192.168.50.1`, PC 2 `192.168.50.2`, mask `255.255.255.0`. If PC 2 cannot connect, check with `Test-NetConnection 192.168.50.1 -Port 5160` in PowerShell on PC 2.
 
-with Microscope() as m:                 # finds the server on the LAN, remembers it
-    m.light.level = 3
-    m.camera.exposure_ms = 15
-    f = m.snap(x=300, y=0, settle_ms=30)   # move, wait until still, a fresh frame
-    print(f.xyz_um, f.moving, f.settled_ms)
-    img = f.rgb()                          # numpy HxWx3 (f.raw() = sensor data)
-    f.save("tile.png")                     # + tile.json with all metadata
-```
-The full walk-through is in [`example.ipynb`](example.ipynb): stage, light, camera, snap, grid scan, live stream, events, viewers, errors.
+## How to scan a sample, step by step
 
-## Web page
+**Once per objective** (Calibrate menu, on a clean even part of the substrate; kept in the project):
 
-`mc-server.exe` also serves a page for anyone in the lab: open `http://<PC 1 address>:8080` (the banner shows it) on a computer, laptop or tablet. It shows the live picture, what the operator's program is doing (state, progress, time left, when it finished), who operates from which PC, the project, sample and objective, the stage, light and laser, and the last 10 commands. Read only; each open page takes one viewer place (`--max-viewers`). `--web-port N` to change the port, `--no-web` to switch it off.
+| Step | Why |
+|---|---|
+| **Orientation** (3 frames) | how the camera is turned or mirrored against the stage, and the µm per pixel |
+| **Distortion** (9 frames, on a spot with texture) | the lens's barrel / pincushion and decentering (k1, k2, k3, p1, p2): frames are made straight before stitching |
+| **Flat field** (25 frames + 2 dark) | the frame darker to its edges (vignetting) is divided out of live pictures and scans |
+| **Scale vs focus** | how much the picture grows with z; each frame of a scan is brought back to one scale |
+| **White balance** | grey stays grey on the map and in the export |
+| **Controls → From a corner of the substrate** | put a corner of the substrate on the crosshair and say which corner it is: the picture on the screen and the arrow keys then match the way you see the substrate |
 
-## mc-operator: the program on PC 2
+**For every sample:**
 
-`mc-operator.exe` from [Releases](../../releases): the map of the stage with the live picture, selections, scans stitched by [MStitch](https://github.com/andryushonny/MStitch), the lattice of crosses, cutting into squares and the DXF for AutoCAD. Rust, the GPU draws (wgpu: DirectX 12 / Vulkan; `MC_RENDERER=glow` for old OpenGL-only PCs); stitched maps of 10 000+ px are drawn from 512 px tiles at the level the zoom needs.
+1. **Choose the crosses** (Lattice tool, `L` → *Crosses*): *Optical 30 × 30, 200 µm* or *E-beam 56 × 56, 90 µm*. Once per sample; it fixes the numbering and gives drawing coordinates.
+2. **Look around** (Explore, `E`): arrows move, double click goes there, the wheel zooms. Where the camera stood still a small copy stays on the map.
+3. **Select** (`S`): two clicks are the corners of a rectangle. It shows how many frames it takes; the list on the left is the drawing order (top on top) and later the order of the layers in the DXF.
+4. **Scan**: *Quick scan* for a look, *Quality scan* for the export. A quality scan runs in rounds (Settings, *Quality rounds*, 3 by default): each round is scanned and stitched anew with a different grid shift, overlap and order, and the best by all the Summary numbers is kept. Scans wait in a queue grouped by objective; the map appears as soon as it is stitched.
+5. **Sign the crosses** (`L`): click a cross on the stitched map (found to a tenth of a pixel) and type its X, Y from the sample. Two crosses give the lattice; **three, not on one line**, are better. The program compares the map round them with the lithography drawing (the numbers next to each cross are not symmetric) and turns the lattice the drawing's way round; the panel says what it found.
+6. **Fit to all crosses**: every cross of the lattice is looked for on the map and the lattice is fitted through all of them, so it is right far from the signed ones too.
+7. **Align maps to the lattice** when there is more than one selection: each map is moved onto the crosses on it, so neighbouring selections meet pixel to pixel.
+8. **Check Summary**: green is good; a red number says what to look at (see [Summary](#summary-how-well-a-stitch-went)).
+9. **Cut and export DXF**: every ticked selection is cut into the drawing's squares and written into one drawing, a layer each, over the lithography drawing. *Open folder* shows it; the `.zip` next to it is the same folder in one file.
 
-![mc-operator](docs/img/operator.png)
+**Tips.** Scan a little beyond the area you need, so the crosses round it are inside the map. Keep the sample flat and clean; autofocus follows the surface within *Autofocus window* (±50 µm by default). The stage approaches every frame from the same side (*Backlash approach*), so the backlash does not shift frames.
 
-**Flat field** (Calibrate menu): the frame darker to its edges (vignetting) is measured on an even part of the substrate (9 frames, half a field apart) and divided out of live pictures and scans, per objective.
+## User guide: the operator program
 
-**Keys** (top bar): a table of every action and its key; *Change* and press any key (Shift / Ctrl with it if wanted), *None*, *Default*; clashes are red; kept for next time.
+![The lattice tool: signed crosses, the lattice and its numbers, the drawing check](docs/img/lattice.png)
 
-**From a corner** (Controls): put a corner of the substrate on the crosshair, say which corner it is (as you see the substrate) and which of its edges (red / blue on the map) runs left-right for you: the camera's orientation, the picture on the screen and the arrows are set from that.
+**Top bar**
 
-**Controls** (top bar): turn and mirror the picture on the screen to your liking; teach the arrows by watching the stage (it moves a little along X, then Y, and you click where you saw it go), so each arrow moves the stage the way it points for you; find the camera's orientation.
+| Button | What |
+|---|---|
+| Explore `E` / Select `S` / Lattice `L` | the tool for clicks on the map |
+| Snap | one frame into the preview |
+| Stop `Space` | stops the stage and the scan, pauses the queue |
+| Light, Laser | on / off (the laser only with `mc-server --allow-laser`) |
+| Focus | autofocus here |
+| Summary | how well each stitch went (below) |
+| Keys | every action and its key; change any of them |
+| Controls | how the picture stands on the screen, which way the arrows move, the camera's orientation, from a corner of the substrate |
+| Calibrate | Orientation, Distortion, White balance, Flat field, Scale vs focus |
+| Follow `F` / Fit `Home` | the view follows the camera / shows everything |
+| On the microscope | the objective now on the microscope |
+| Cut and export DXF | the drawing (below) |
+| Open project, Settings | a project is a folder: `project.json`, scans, maps, exports |
 
-How a session goes:
-1. **Look around.** Arrows move the picture that way on the screen (Shift: a tenth, Ctrl: a whole field), a double click moves the stage there, the wheel zooms. Wherever the camera stood still a small copy stays on the map (the preview map).
-2. **Select** (S): two clicks are the corners of a rectangle, snapped to the motor step. While drawing it shows how many frames it takes with the objective on the microscope; a selection over the limit is refused. Each selection has its objective, its centre, a colour; the list is the drawing order (top on top).
-3. **Scan.** *Quick scan* / *Quality scan* put it in the **queue**: one scan on the microscope at a time, the previous one stitching beside it (MStitch, quick or quality mode), each map shown as soon as it is stitched. The queue is grouped by objective: the scans for the objective on the microscope go first, then it stops once and asks for the next objective (*20x is on: continue*). Limits, with the overlap: **quick ≤ 1200 frames, quality ≤ 225**.
-4. **Lattice** (L): click 2–3 crosses on a stitched map; each is found to a tenth of a pixel; sign each with its (X, Y) from the sample. 2 crosses: square lattice; 3 and more: fitted, with the residual. The red lattice is drawn over everything, with the numbers in the top left corner of each square (the number of the cross there), once 2 crosses are signed. **Level grid** turns the view (all selections together) so the lattice stands level; the camera does not turn, so selections stay rectangles of the stage and the squares at their edges come out partial.
-5. **Align maps to the lattice**: each map is stitched on its own and placed by the stage, a few µm off; Align finds every lattice cross on it and moves it onto the lattice (shift, or shift, turn and scale), so neighbouring selections meet pixel to pixel.
-6. **Cut and export DXF**: every ticked selection with a stitched map is cut along the lattice into squares (PNG, transparent where the selection or its map ends), all on the same lattice: a layer cake of squares, one layer per selection in the order of the list, plus the lattice and its numbers. `drawing.dxf` (AutoCAD 2010, µm) references the squares next to it.
+**Left panel: samples and selections.** Each selection has its colour, objective, opacity and scans; *Quick scan*, *Quality scan*, *Up* / *Down* (drawing and layer order), *Go* (stage to its centre), *Show*, *Stitch again* (the last frames, stitched anew), *Make base* (the map the lattice belongs to), *Move map* (by hand, with the arrows, a pixel at a time), *Delete*. The tick says whether it goes into the export.
 
-**Focus while scanning.** Every frame gets a sharpness (variance of the Laplacian over the squared brightness). A frame much less sharp than the last sharp ones is looked for in z: ±5 µm, then ±10, ±20, ±50 and only then ±100; once one is sharper the stage goes on that way and the step is halved down to 2.5 µm; if nothing is sharper (a plain spot) the frame stays where it was. Every frame's x, y, z and sharpness are kept: `focus.csv` by each scan and `surface.csv` for the project, the surface of the sample; the next frame starts from the plane through the points so far. Settings: on/off, how blurred is blurred, how far it may go.
+**Right panel** (with the Lattice tool): the drawing's crosses, the signed crosses and their numbers, the fit (pitch, turn, rms), the check against the drawing, *Fit to all crosses*, *Level grid*, *Align maps to the lattice*.
 
-Status bar: the link, the objective, the scan running with frames done and time left, the stitching, the queue and when everything will be done. *Stop* (Space) stops the stage and the scan and pauses the queue.
+**Bottom**: the log and the status bar (link, objective, stage position, the scan running and time left, the queue).
 
-**Optics, once per objective** (Settings → *Calibrate optics: Measure here*, on a spot with texture): nine frames, the stage moved by a third of the field between them, give the scale, the camera's turn and the **lens distortion** ($p = c + (q - c)(1 + k_1 r^2 + k_2 r^4)$). Frames are corrected before stitching (each Bayer plane on its own, so MStitch still gets raw frames), and so are the live picture and the preview.
-**Camera** (Settings): exposure, gain, auto exposure; remembered per objective and set again when that objective is put on.
-**White balance**: *Pick grey* and click something grey, or *Auto* from the live picture; it applies to the live picture, maps and squares, raw frames stay raw.
+**Settings** (most used)
 
-The command line is now `mc-cli.exe` (status, goto, snap, bench).
+| Setting | Default | What |
+|---|---|---|
+| Overlap quick / quality | 0.25 / 0.35 | part of the field neighbouring frames share |
+| Quality rounds | 3 | quality scans in rounds, the best kept (quick: always 1) |
+| Autofocus while scanning, window | on, ±50 µm | how far from where the scan started focus may go |
+| Settle before a frame, Backlash approach | 30 ms, 20 µm | still and backlash-free frames |
+| Flat field strength | 1 | how much of the vignetting is divided out |
+| Export overlap | 20 µm | each exported square reaches this far past its crosses: every cross whole in every picture |
+| Export transparency | 70 % | the selections' layers in the DXF (AutoCAD's layer transparency) |
+| MStitch command | `python -m mstitch` | how the stitcher is called |
 
-## How it works
+## How the stitching reaches a micron
+
+![From frames to the drawing](docs/img/pipeline.png)
+
+A 10× frame is about 1 mm wide with 0.43 µm pixels; a stage is repeatable to a few µm. Placing frames by the stage alone leaves steps of several µm at the seams, and the error grows across a map. MControl removes the error at each source:
+
+| Source of error | What it would do | What we do |
+|---|---|---|
+| **Stage repeatability, backlash** | frames a few µm off | every frame is approached from the same side and taken only when still; its position is then **measured from the picture**: each overlapping pair is registered (FFT phase correlation, then normalised cross-correlation to a tenth of a pixel), and all frames are placed at once by least squares, so no error builds up along a row |
+| **Lens distortion** | straight lines bent, up to several px at the frame edges | k1, k2, k3 and decentering p1, p2 measured once per objective; every frame is made straight before stitching |
+| **Scale error, focus** | a map a few hundred ppm too large or small; a frame further out of focus is larger | the drawing's cross pitch (200 or 90 µm, exact by lithography) is the ruler: the crosses pin the solve (anchors) and the remaining scale is measured and corrected (*Correct µm/px*); *Scale vs focus* brings every frame to one scale |
+| **Brightness** | seams visible as steps | flat field per objective; each frame's gain evened out against its neighbours (a plane per colour, least squares); seams feathered over 40 px |
+| **Seams through objects** | a flake or a cross cut in two, its parts from two frames | objects are found first; each is taken whole from the one frame that holds it nearest its centre, and seams run only through the quiet background |
+| **Map against the drawing** | a lattice a little turned, off far from the signed crosses, or mirrored | every cross is found on the map and the lattice is fitted through all of them; the lattice's hand is checked against the drawing's numbers; each exported square is warped between its **own four real crosses**, so each cross lands exactly on its place in the drawing |
+| **Unlucky frame grid** | a seam right through an important object | quality scans in rounds with different grid shifts, overlap and order; the best round by all metrics is kept, and every round is saved to `rounds.csv` for tuning |
+
+The result on a real chip (Optical 30 × 30, 200 µm, 56 squares; each cross's place on the photos measured against the drawing): **mean offset (−0.01, +0.08) µm, 0.43 µm rms, 0.8 µm at most**, about one pixel. The largest error is about what pure random noise gives for 100 crosses, so there is no outlier and no systematic shift left.
+
+## The drawing for AutoCAD
+
+![The export: photos over the lithography drawing, and one cross close up](docs/img/export.png)
+
+`Cut and export DXF` writes `export/<sample>_<time>/drawing.dxf` (AutoCAD 2010, µm, the drawing's own coordinates), `squares/<selection>/X_Y.png` next to it, and the same folder as a `.zip`.
+
+| Layer | What |
+|---|---|
+| `LITHO_*` | the original lithography drawing round the exported area (bottom) |
+| `01_<selection>`, `02_<selection>`, … | the photos, one picture per square, 70 % transparent; numbered in the order of the list (01 = top of the list, drawn on top) |
+| `01_<selection>_OUTLINE`, … | each selection's outline |
+| `LATTICE`, `LATTICE_NUMBERS` | the lines through the crosses, the number of each square (its top left cross) |
+
+* Every picture is its own IMAGE: select it and `MOVE` it if you want to adjust it by hand; `DRAWORDER` changes what lies on top.
+* Each picture reaches 20 µm past its crosses (*Export overlap*), so every cross is whole in all four pictures round it, and neighbouring pictures (and overlapping selections) show the same place: you see at once whether they agree.
+* Only the drawing's squares are exported: crosses 1…30 (or 1…56), no square before the first or past the last cross.
+* To open it, unpack the whole folder and open `drawing.dxf` from there (the pictures are found next to it). Free viewers that show the pictures: **Autodesk DWG TrueView** (with the layer transparency), **ODA Viewer**, QCAD, LibreCAD.
+
+## Summary: how well a stitch went
+
+![Summary](docs/img/summary.png)
+
+Every stitch writes its numbers into `summary.json` next to its map; **Summary** shows them, newest first, against their targets and against the usual range of earlier stitches (mean ± 3σ). *Export CSV* puts all of them into one table.
+
+| Number | Good | What it says |
+|---|---|---|
+| Crosses around the lattice, rms / max | ≤ 0.2 / 0.5 µm | how far the crosses on the map are from the lattice: the accuracy that matters for lithography |
+| Scale against the drawing | ≤ 50 ppm | the map's µm against the drawing's pitch; *Correct µm/px* fixes it |
+| Crosses after pinning, rms | ≤ 0.3 px | how well the solve holds the crosses on their places |
+| Pairs after the solve, rms / max | ≤ 0.2 / 0.5 px | how well all overlaps agree after placing every frame |
+| Overlap likeness (NCC) | ≥ 0.5 | enough texture to register frames |
+| Objects cut by seams | 0 | flakes and crosses taken whole |
+| Brightness step over overlaps, background unevenness | ≤ 1 % | flat field and gain |
+| Frames to take again, stage landing | 0, watched | frames without a reliable overlap; how far the stage missed |
+| Focus spread, surface tilt and curvature | watched | the sample's surface from every frame's best z |
+
+## How the server works
 
 **A snap** gives a still, fresh frame and says where the stage was:
 
@@ -266,3 +366,7 @@ uv run pytest                         # integration tests on the simulator
 python docs/diagrams/render.py        # the pictures in this README (node + Chrome)
 ```
 Windows binaries are built by GitHub Actions on every push; a new version in Cargo.toml on main becomes a release with them (see CHANGELOG.md).
+
+## Contact
+
+Questions, ideas and bugs: **zergomora.kz@gmail.com** (a screenshot, the version from the title bar and, for a stitch, its `summary.json` help a lot).

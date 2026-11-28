@@ -130,6 +130,10 @@ fn main() {
     let name = arg("--name").unwrap_or_else(hostname);
 
     println!();
+    for l in include_str!("logo.txt").lines() {
+        println!("{}", paint(log::CYAN, l.trim_end()));
+    }
+    println!();
     println!("  {}  {}", paint(BOLD, &format!("MControl server {}", mc_proto::VERSION)), paint(DIM, "· Optosky ATR8300 + MindVision camera"));
     println!();
 

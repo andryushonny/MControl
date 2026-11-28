@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.30
+- The MControl logo: the icon of mc-operator.exe and its window; mc-server prints it in its banner.
+- README rewritten: what MControl solves, Quick start, how to scan a sample step by step, the operator program, how the stitching reaches a micron, the drawing for AutoCAD, Summary; screenshots from MControl with a real chip; the diagrams' arrows straight (no small steps, into the right side of a box).
+- Fixed: a selection whose edge lay exactly on a lattice line (to rounding) got a row or column of squares beyond it, numbered past it.
+
 ## 0.6.29
 - DXF layers in the list's order: each selection's layers are named by its place in the list (01_<name>, 01_<name>_OUTLINE, 02_...), so AutoCAD's layer list shows them as the selections list does; the top of the list is drawn on top, as on the screen.
 - Cross numbers only from 1 (and up to the drawing's last cross): no cell or number before cross 1 even without a drawing; signing a cross 0, negative or past the drawing refused.

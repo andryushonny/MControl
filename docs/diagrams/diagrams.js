@@ -3,7 +3,7 @@ const D = {};
 
 D.architecture = () => {
   const B = board(1500, 900, 3);
-  B.title(40, 50, "Who runs what", "One exe on PC 1, Python on the other PCs");
+  B.title(40, 50, "Who runs what", "One exe on PC 1, the operator program on PC 2, anything else read-only");
   B.text(1460, 58, "UDP 5159: clients find PC 1 by themselves", { size: 22, color: "#6b6b6b", anchor: "end" });
   B.frame(40, 110, 760, 750, "PC 1 · microscope PC");
   const srv = B.box(80, 165, 680, 190, "mc-server.exe",
@@ -20,15 +20,15 @@ D.architecture = () => {
   B.text(565, 640, "if the server hangs:\nall off", { size: 19, color: "#b4325a", anchor: "end" });
 
   B.frame(880, 110, 580, 330, "PC 2 · operator");
-  const op = B.box(920, 165, 500, 245, "Python: Microscope()",
-    "full RAW frames · snaps\nstage, light, laser, camera\n↓\nyour code: CUDA stitching, scans", { fill: "green", strong: true, size: 30 });
+  const op = B.box(920, 165, 500, 245, "mc-operator.exe",
+    "map · selections · scans in a queue\nMStitch: stitching (CUDA)\nlattice of crosses · DXF for AutoCAD\nor your own Python: Microscope()", { fill: "green", strong: true, size: 30 });
   B.frame(880, 520, 580, 340, "PC 3…N · viewers");
-  const vw = B.box(920, 575, 500, 245, "Python: Viewer()",
-    "JPEG previews, up to 30 fps\nevery operator action as an event\nread-only, 5 at a time by default", { fill: "yellow", strong: true, size: 30 });
+  const vw = B.box(920, 575, 500, 245, "Viewers",
+    "web page http://PC1:8080 · Viewer()\nJPEG previews, up to 30 fps\nevery operator action as an event\nread-only, 5 at a time by default", { fill: "yellow", strong: true, size: 30 });
   B.arrow([760, 220], [920, 220], { both: true, label: "control :5160", dy: -18 });
   B.arrow([760, 300], [920, 300], { label: "frames :5161", dy: -18 });
   B.arrow([760, 340], [920, 690], { both: true, bend: "h", mid: 840 });
-  B.text(905, 480, "previews + all events", { size: 22, anchor: "start" });
+  B.text(856, 480, "previews +\nall events", { size: 22, anchor: "start" });
 };
 
 D.snap = () => {
@@ -77,7 +77,7 @@ D.access = () => {
   const e1 = B.box(340, 360, 200, 90, "E111", "not on the list", { fill: "red", bodySize: 18, size: 26 });
   const e2 = B.box(640, 360, 200, 90, "E112", "no entry", { fill: "red", bodySize: 18, size: 26 });
   no(d1.b, e1.t); no(d2.b, e2.t);
-  const v = B.box(1250, 160, 300, 110, "viewer", "watch: previews, events", { fill: "yellow", size: 28 });
+  const v = B.box(1250, 155, 300, 110, "viewer", "watch: previews, events", { fill: "yellow", size: 28 });
   no(d3.r, v.l);
   const e3 = B.box(1300, 385, 250, 90, "E113", "only watch from here", { fill: "red", bodySize: 18, size: 26 });
   no(d4.r, e3.l);
@@ -165,7 +165,7 @@ D.queue = () => {
   const ex = B.box(1140, 230, 320, 150, "runs one at a time", "stage, light, laser, camera\na block without gaps", { fill: "yellow", size: 25 });
   B.arrow([1060, 305], [1140, 305]);
   const st = B.box(40, 520, 300, 100, "stop", "at once, not queued", { fill: "red", size: 27 });
-  B.arrow([340, 570], [1220, 380], { bend: "h", mid: 1100, color: "#c0392b" });
+  B.arrow([340, 570], [1220, 380], { bend: "hv", color: "#c0392b" });
   B.text(720, 550, "stage stops · block ends · queued commands dropped (E116)", { size: 21, color: "#c0392b" });
   const h = B.box(420, 660, 640, 110, "history", "last 2000 commands and messages\nn · who · what · result or error · time", { fill: "purple", size: 26 });
   B.arrow([1360, 380], [900, 660], { bend: "v", mid: 610, label: "every result", at: [1250, 595], anchor: "start" });

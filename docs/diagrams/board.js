@@ -77,10 +77,15 @@ function board(w, h, seed = 7) {
   // "v": down, across, down; `mid` = where the middle segment goes). The head ends exactly at b.
   B.arrow = (a, b, o = {}) => {
     const col = o.color || INK, w = o.width || 2;
+    // nearly level (or upright): straight, not a Z with a tiny step
+    if (Math.abs(a[1] - b[1]) <= 14 && Math.abs(a[0] - b[0]) > 40) b = [b[0], a[1]];
+    else if (Math.abs(a[0] - b[0]) <= 14 && Math.abs(a[1] - b[1]) > 40) b = [a[0], b[1]];
     let pts = [a, b];
     if (Math.abs(a[0] - b[0]) > 1 && Math.abs(a[1] - b[1]) > 1) {
       const bend = o.bend || (Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? "h" : "v");
-      if (bend === "h") { const m = o.mid ?? (a[0] + b[0]) / 2; pts = [a, [m, a[1]], [m, b[1]], b]; }
+      if (bend === "hv") pts = [a, [b[0], a[1]], b];            // across, then up or down into b
+      else if (bend === "vh") pts = [a, [a[0], b[1]], b];       // up or down, then across into b
+      else if (bend === "h") { const m = o.mid ?? (a[0] + b[0]) / 2; pts = [a, [m, a[1]], [m, b[1]], b]; }
       else { const m = o.mid ?? (a[1] + b[1]) / 2; pts = [a, [a[0], m], [b[0], m], b]; }
     }
     const back = (p, q, d) => { const L = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1; return [p[0] + (q[0] - p[0]) * d / L, p[1] + (q[1] - p[1]) * d / L]; };
@@ -91,7 +96,7 @@ function board(w, h, seed = 7) {
     head(b, pts[n - 2], col);
     if (o.both) head(a, pts[1], col);
     if (o.label) {
-      const m = o.at || (n === 2 ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] : [(pts[1][0] + pts[2][0]) / 2, (pts[1][1] + pts[2][1]) / 2]);
+      const m = o.at || (n === 2 ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] : n === 3 ? [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] : [(pts[1][0] + pts[2][0]) / 2, (pts[1][1] + pts[2][1]) / 2]);
       B.text(m[0] + (o.dx || 0), m[1] + (o.dy ?? (o.at ? 0 : -16)), o.label, { size: o.size || 21, color: o.labelColor || col, anchor: o.anchor });
     }
   };

@@ -37,7 +37,13 @@ use std::time::Instant;
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("MControl operator"),
+        viewport: {
+            let v = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("MControl operator");
+            match icon() {
+                Some(i) => v.with_icon(std::sync::Arc::new(i)),
+                None => v,
+            }
+        },
         // wgpu by default (DirectX 12 / Vulkan / Metal); MC_RENDERER=glow for old OpenGL-only machines
         renderer: if std::env::var("MC_RENDERER").as_deref() == Ok("glow") { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
@@ -1436,6 +1442,19 @@ pub fn thumb_picture(o: &geom::Optics, p: P2, rgb: Arc<pixels::Rgb>, div: f64, z
     let (o0, ox, oy) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
     let a = geom::Affine([ox[0] - o0[0], oy[0] - o0[0], o0[0], ox[1] - o0[1], oy[1] - o0[1], o0[1]]);
     Picture::new(&format!("thumb{n}"), Arc::new(Pyramid { levels: vec![(*rgb).clone()] }), a)
+}
+
+/// The window's icon (the exe's own is put in by build.rs on Windows).
+fn icon() -> Option<egui::IconData> {
+    let dec = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/icon.png")));
+    let mut r = dec.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()];
+    let info = r.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    Some(egui::IconData { rgba: buf, width: info.width, height: info.height })
 }
 
 fn default_project() -> PathBuf {

@@ -115,9 +115,11 @@ pub fn cells_in(l: &Lattice, r: &Rect) -> Vec<[i32; 2]> {
     let c = r.corners().map(|p| l.coords(p));
     let (i0, i1) = c.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
     let (j0, j1) = c.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    // a rectangle edge on a lattice line (to rounding) touches no cell beyond it
+    let e = 1e-6;
     let mut out = vec![];
-    for j in j0.floor() as i32..j1.ceil() as i32 {
-        for i in i0.floor() as i32..i1.ceil() as i32 {
+    for j in (j0 + e).floor() as i32..(j1 - e).ceil() as i32 {
+        for i in (i0 + e).floor() as i32..(i1 - e).ceil() as i32 {
             out.push([i, j]);
         }
     }
