@@ -226,11 +226,12 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 let nh = app.frames_for(&sel_now, Mode::Quality);
                 let objectives: Vec<String> = app.proj.objectives.iter().map(|o| o.objective.clone()).collect();
                 let nudging = app.nudging;
-                let is_base = app.proj.sample().lattice_sel == Some(sid);
                 let focused = app.focus == Some(app.proj.sample().selections[k].id);
                 let mut changed = false;
                 let frame = egui::Frame::group(ui.style()).fill(if focused { Color32::from_gray(48) } else { Color32::TRANSPARENT });
                 frame.show(ui, |ui| {
+                    // every card as wide as the panel
+                    ui.set_min_width(ui.available_width());
                     let s = &mut app.proj.sample_mut().selections[k];
                     ui.horizontal(|ui| {
                         let mut c = s.color;
@@ -240,10 +241,6 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         }
                         changed |= ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(110.0)).changed();
                         changed |= ui.checkbox(&mut s.visible, "").on_hover_text("shown on the map and exported (cut into squares)").changed();
-                        if is_base {
-                            ui.label(RichText::new("base").color(Color32::from_rgb(240, 90, 70)).size(11.0))
-                                .on_hover_text("the lattice was marked on this map: it moves with it (Move map), the other maps are aligned onto it");
-                        }
                     });
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Opacity").size(11.0));
@@ -285,7 +282,8 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         ui.label(RichText::new(format!("{nh} frames")).size(11.0).color(col(nh, crate::scan::QUALITY_MAX)))
                             .on_hover_text(format!("frames of a quality scan (at most {})", crate::scan::QUALITY_MAX));
                     });
-                    ui.horizontal(|ui| {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
                         let why = |n: usize, max: usize| if busy { "in the queue already".to_string() } else { format!("{n} frames, at most {max}: make the selection smaller or use a weaker objective") };
                         if ui.add_enabled(!busy && nq <= crate::scan::QUICK_MAX, egui::Button::new("Quick scan")).on_disabled_hover_text(why(nq, crate::scan::QUICK_MAX)).clicked() {
                             action = Some((k, "quick"));
@@ -293,33 +291,31 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         if ui.add_enabled(!busy && nh <= crate::scan::QUALITY_MAX, egui::Button::new("Quality scan")).on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
                             action = Some((k, "quality"));
                         }
-                        if ui.small_button("Up").on_hover_text("drawn above the next").clicked() {
+                        if ui.button("Up").on_hover_text("drawn above the next").clicked() {
                             action = Some((k, "up"));
                         }
-                        if ui.small_button("Down").clicked() {
+                        if ui.button("Down").clicked() {
                             action = Some((k, "down"));
                         }
-                        if ui.small_button("Go").on_hover_text("move the stage to the centre").clicked() {
+                        if ui.button("Go").on_hover_text("move the stage to the centre").clicked() {
                             action = Some((k, "go"));
                         }
-                        if ui.small_button("Show").clicked() {
+                        if ui.button("Show").clicked() {
                             action = Some((k, "show"));
                         }
                         let moving = nudging == Some(s.id);
-                        if ui.selectable_label(moving, "Move map").on_hover_text("the arrows move this map (1 px, Shift 10 px), not the stage; Enter: done").clicked() {
+                        if ui.add(egui::Button::new("Move map").selected(moving)).on_hover_text("the arrows move this map (1 px, Shift 10 px), not the stage; Enter: done").clicked() {
                             action = Some((k, "nudge"));
                         }
-                        if !busy && s.scans.iter().any(|sc| !sc.frames.is_empty()) && ui.small_button("Stitch again").on_hover_text("the last scan's frames stitched once more (a newer MStitch, other settings), no scanning").clicked() {
+                        if !busy && s.scans.iter().any(|sc| !sc.frames.is_empty()) && ui.button("Stitch again").on_hover_text("the last scan's frames stitched once more (a newer MStitch, other settings), no scanning").clicked() {
                             action = Some((k, "restitch"));
                         }
-                        if !is_base && ui.small_button("Make base").on_hover_text("the lattice belongs to this map: it moves with it, the others are aligned onto it").clicked() {
-                            action = Some((k, "base"));
-                        }
-                        if ui.small_button("Delete").clicked() {
+                        if ui.button("Delete").clicked() {
                             action = Some((k, "delete"));
                         }
                     });
                 });
+                ui.add_space(6.0);
                 if changed {
                     app.changed();
                 }

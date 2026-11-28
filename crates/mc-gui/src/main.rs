@@ -187,6 +187,14 @@ pub struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext) -> App {
+        // room to breathe: more space between rows and inside buttons than egui's defaults
+        cc.egui_ctx.all_styles_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(8.0, 7.0);
+            s.spacing.button_padding = egui::vec2(8.0, 4.0);
+            s.spacing.interact_size.y = 24.0;
+            s.spacing.window_margin = egui::Margin::same(12);
+            s.spacing.menu_margin = egui::Margin::same(8);
+        });
         let stored = |k: &str| cc.storage.and_then(|s| s.get_string(k));
         let address = std::env::var("MCONTROL_HOST").ok().or_else(|| stored("address")).unwrap_or_else(|| "auto".into());
         let folder = std::env::var("MC_PROJECT").ok().or_else(|| stored("project")).map(PathBuf::from).unwrap_or_else(default_project);

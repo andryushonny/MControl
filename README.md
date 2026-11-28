@@ -112,7 +112,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Cut and export DXF | the drawing (below) |
 | Open project, Settings | a project is a folder: `project.json`, scans, maps, exports |
 
-**Left panel: samples and selections.** Each selection has its colour, objective, opacity and scans; *Quick scan*, *Quality scan*, *Up* / *Down* (drawing and layer order), *Go* (stage to its centre), *Show*, *Stitch again* (the last frames, stitched anew), *Make base* (the map the lattice belongs to), *Move map* (by hand, with the arrows, a pixel at a time), *Delete*. The tick says whether it goes into the export.
+**Left panel: samples and selections.** Each selection has its colour, objective, opacity and scans; *Quick scan*, *Quality scan*, *Up* / *Down* (drawing and layer order), *Go* (stage to its centre), *Show*, *Stitch again* (the last frames, stitched anew), *Move map* (by hand, with the arrows, a pixel at a time), *Delete*. The tick says whether it goes into the export.
 
 **Right panel** (with the Lattice tool): the drawing's crosses, the signed crosses and their numbers, the fit (pitch, turn, rms), the check against the drawing, *Fit to all crosses*, *Level grid*, *Align maps to the lattice*.
 

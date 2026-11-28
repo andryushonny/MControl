@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.31
+- No more *Make base* (and no "base" mark): *Move map* stays as it is.
+- Selection cards all as wide as the panel, their buttons alike (one size, wrapped onto a second row when narrow), space between cards.
+- More room everywhere: rows, buttons and windows spaced a little wider than egui's defaults.
+- README: the pipeline drawn as a loop with a curved arrow; a new screenshot.
+
 ## 0.6.30
 - The MControl logo: the icon of mc-operator.exe and its window; mc-server prints it in its banner.
 - README rewritten: what MControl solves, Quick start, how to scan a sample step by step, the operator program, how the stitching reaches a micron, the drawing for AutoCAD, Summary; screenshots from MControl with a real chip; the diagrams' arrows straight (no small steps, into the right side of a box).
