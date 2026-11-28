@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.29
+- DXF layers in the list's order: each selection's layers are named by its place in the list (01_<name>, 01_<name>_OUTLINE, 02_...), so AutoCAD's layer list shows them as the selections list does; the top of the list is drawn on top, as on the screen.
+- Cross numbers only from 1 (and up to the drawing's last cross): no cell or number before cross 1 even without a drawing; signing a cross 0, negative or past the drawing refused.
+
 ## 0.6.28
 - Fixed: AutoCAD / DWG TrueView showed the DXF without its pictures. The RASTERVARIABLES class was declared twice (once in the template, once more with the pictures); now each class once.
 

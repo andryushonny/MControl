@@ -424,15 +424,18 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         let mut bad = false;
         let edits = &mut app.label_edits;
         let s = app.proj.samples.get_mut(app.proj.active).unwrap();
+        let design_n = s.design.as_ref().map(|d| (d.n[0], d.n[1]));
         for (k, c) in s.crosses.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(format!("{}.", k + 1));
+                // numbers from 1, up to the drawing's last cross
+                let (nx, ny) = design_n.unwrap_or((9999, 9999));
                 match c.label.as_mut() {
                     Some(l) => {
                         ui.label("X");
-                        changed |= ui.add(egui::DragValue::new(&mut l[0]).speed(0.1)).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut l[0]).speed(0.1).range(1..=nx)).changed();
                         ui.label("Y");
-                        changed |= ui.add(egui::DragValue::new(&mut l[1]).speed(0.1)).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut l[1]).speed(0.1).range(1..=ny)).changed();
                     }
                     None => {
                         // not signed yet: type its numbers
@@ -444,7 +447,7 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if ui.small_button("Sign").clicked() || enter {
                             match (buf.0.trim().parse::<i32>(), buf.1.trim().parse::<i32>()) {
-                                (Ok(x), Ok(y)) => {
+                                (Ok(x), Ok(y)) if x >= 1 && y >= 1 && x <= nx && y <= ny => {
                                     c.label = Some([x, y]);
                                     edits.remove(&k);
                                     changed = true;
@@ -467,7 +470,7 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         }
         let fit = if changed { Some(s.refit()) } else { None };
         if bad {
-            app.message = "X and Y are whole numbers, e.g. 3 and 7".into();
+            app.message = "X and Y: whole numbers from 1 to the drawing's last cross, e.g. 3 and 7".into();
         }
         ui.separator();
         match &s.lattice {

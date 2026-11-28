@@ -95,7 +95,14 @@ impl Orient {
 
 /// Does the drawing have this cell (all four crosses round it)? With no drawing: every cell.
 pub fn exists(c: [i32; 2], n: Option<[i32; 2]>) -> bool {
-    n.is_none_or(|n| c[0] >= 1 && c[1] >= 1 && c[0] < n[0] && c[1] < n[1])
+    // crosses are numbered from 1: no cell before cross 1, none past the drawing's last
+    c[0] >= 1 && c[1] >= 1 && n.is_none_or(|n| c[0] < n[0] && c[1] < n[1])
+}
+
+/// A selection's layer: its place in the list first (01 = top of the list, drawn on top), so AutoCAD's layer
+/// list (sorted by name) shows them in the list's order.
+pub fn sel_layer(k: usize, name: &str) -> String {
+    format!("{:02}_{}", k + 1, layer_name(name))
 }
 
 /// As `cells_in`, only the cells the drawing has.
@@ -297,14 +304,14 @@ pub fn write_dxf(path: &Path, l: &Lattice, o: Orient, layers: &[(String, [u8; 3]
     for x in &litho {
         d.polyline(&format!("LITHO_{}", layer_name(&x.layer)), &x.pts, x.closed);
     }
-    for (name, color, _, _) in layers {
-        d.layer_t(&layer_name(name), aci(*color), Some(*color), o.transparency);
-        d.layer(&format!("{}_OUTLINE", layer_name(name)), aci(*color), Some(*color));
+    for (k, (name, color, _, _)) in layers.iter().enumerate() {
+        d.layer_t(&sel_layer(k, name), aci(*color), Some(*color), o.transparency);
+        d.layer(&format!("{}_OUTLINE", sel_layer(k, name)), aci(*color), Some(*color));
     }
     let (ph, pv) = o.pitch(l);
     // bottom of the list first: later entities lie on top
-    for (name, _, rect, squares) in layers.iter().rev() {
-        let lay = layer_name(name);
+    for (k, (name, _, rect, squares)) in layers.iter().enumerate().rev() {
+        let lay = sel_layer(k, name);
         for sq in squares {
             // relative to the drawing, as AutoCAD writes it (.\squares\...): the folder can go anywhere, zipped or not
             let rel = format!(".\\{}", sq.file.strip_prefix(base).unwrap_or(&sq.file).to_string_lossy().replace('/', "\\"));
@@ -515,6 +522,7 @@ mod tests {
         write_dxf(&path, &l, o, &layers, &r1.union(&r2)).unwrap();
         let t = std::fs::read_to_string(&path).unwrap();
         assert!(t.contains("LITHO_"), "no lithography layer");
+        assert!(t.contains("\n01_Sel_0\n") && t.contains("\n02_Sel_1_OUTLINE\n"));
         assert!(t.contains("AcCmTransparency"));
         assert!(!t.contains("31,"), "a square past cross 30");
         // the lithography first (under the pictures)
