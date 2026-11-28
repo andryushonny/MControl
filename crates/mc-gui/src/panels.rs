@@ -788,6 +788,19 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 });
             });
             ui.end_row();
+            ui.label("Autofocus");
+            ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
+                ui.horizontal(|ui| {
+                    for m in crate::focus::Mode::ALL {
+                        changed |= ui.selectable_value(&mut app.proj.scan.focus_mode, m, m.name()).on_hover_text(m.help()).changed();
+                    }
+                    ui.label(RichText::new(format!("depth of field {:.1} um ({})", crate::focus::dof_um(&app.proj.optics().objective), app.proj.optics().objective)).weak().size(11.0));
+                });
+            });
+            ui.end_row();
+            ui.label("");
+            ui.label(RichText::new(app.proj.scan.focus_mode.help()).weak().size(11.0));
+            ui.end_row();
             ui.label("Scale vs focus");
             ui.horizontal(|ui| {
                 changed |= ui.add(egui::DragValue::new(&mut app.proj.optics_mut().scale_per_um).speed(1e-7).range(-1e-3..=1e-3).custom_formatter(|v, _| format!("{:+.1} ppm/um", v * 1e6)).custom_parser(|t| t.trim().trim_end_matches("ppm/um").trim().parse::<f64>().ok().map(|v| v / 1e6))).changed();
@@ -805,8 +818,22 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Z step (. and , keys / PageUp, PageDown), um");
             changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.z_step_um).speed(0.5).range(0.5..=200.0)).on_hover_text("with Shift (> and <): five steps").changed();
             ui.end_row();
+            ui.label("MStitch");
+            ui.horizontal(|ui| {
+                let busy = app.mstitch_setup.is_some();
+                if ui.add_enabled(!busy, egui::Button::new("Install / update")).on_hover_text("the latest MStitch release, into a folder of its own (Python included); also done by itself at start when MStitch is missing").clicked() {
+                    app.proj.scan.mstitch = crate::mstitch_setup::managed_command();
+                    app.setup_mstitch(true);
+                }
+                let note = match &app.mstitch_setup {
+                    Some(st) => st.lock().unwrap().stage.clone(),
+                    None => app.mstitch_note.clone(),
+                };
+                ui.label(RichText::new(note).weak().size(11.0));
+            });
+            ui.end_row();
             ui.label("MStitch command");
-            changed |= ui.text_edit_singleline(&mut app.proj.scan.mstitch).changed();
+            changed |= ui.text_edit_singleline(&mut app.proj.scan.mstitch).on_hover_text("set by itself; change only to use MStitch from a Python of your own").changed();
             ui.end_row();
             ui.label("Arrow step, part of the field");
             ui.add(egui::Slider::new(&mut app.arrow_frac, 0.1..=1.0));
@@ -855,6 +882,14 @@ pub fn status(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             ui.label(format!("Objective {}", app.proj.optics().objective));
+            if let Some(st) = &app.mstitch_setup {
+                let t = st.lock().unwrap().stage.clone();
+                if !t.is_empty() {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(RichText::new(t).color(Color32::from_rgb(240, 200, 90)));
+                }
+            }
             if let Some(p) = app.link.stage_pos() {
                 ui.separator();
                 ui.label(RichText::new(format!("x {:.1}  y {:.1}  z {:.1} um", p[0], p[1], p[2])).monospace());

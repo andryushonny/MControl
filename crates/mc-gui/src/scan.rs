@@ -349,7 +349,9 @@ fn stitch(s: &Settings, mode: Mode, frames: &Path, map: &Path, job: &Mutex<Job>)
         }
         std::fs::write(&anchors, t).map_err(|e| e.to_string())?;
     }
-    let mut parts = s.mstitch.split_whitespace();
+    // quotes keep a path with spaces together ("C:\\Users\\A B\\...\\python.exe" -m mstitch)
+    let all = crate::mstitch_setup::split(&s.mstitch);
+    let mut parts = all.iter();
     let exe = parts.next().ok_or("MStitch command is empty (Settings)")?;
     let mut cmd = std::process::Command::new(exe);
     // no console window popping up on Windows
@@ -499,7 +501,7 @@ mod e2e {
         let id = proj.add_selection(rect);
         let mut result: Option<(Rgb, Affine, f64, Vec<Cross>)> = None;
         for mode in [Mode::Quick, Mode::Quality] {
-            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
             let base = out.join("scans").join(mode.name());
             let t1 = Instant::now();
             let job = start(link.clone(), id, mode, rect, s, base.join("frames"), base.join("map"));
@@ -663,7 +665,7 @@ mod e2e_lens {
             let id = proj.add_selection(*r);
             let mut ok = None;
             for attempt in 0..4 {
-                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
                 let base = out.join(format!("scans/s{n}_{attempt}"));
                 let job = start(link.clone(), id, Mode::Quick, *r, s, base.join("frames"), base.join("map"));
                 match wait_scan(&job) {
@@ -754,7 +756,7 @@ mod e2e_focus {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let optics = Optics::guess("sim", 0.22, [1296, 972]);
         let rect = Rect::from_corners([0.0, 0.0], [600.0, 400.0], 5.556);
-        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0 }, surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0 };
+        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, Ok("Stacked") => crate::focus::Mode::Stacked, _ => crate::focus::Mode::Precise }, dof_um: 9.0 }, surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0 };
         let job = start(link.clone(), 1, Mode::Quick, rect, s, out.join("scan/frames"), out.join("scan/map"));
         loop {
             let j = job.lock().unwrap();

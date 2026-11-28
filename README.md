@@ -53,12 +53,8 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
    Ctrl+C stops it; before exiting it stops the stage and switches the laser, motors and light off.
 
 **2. PC 2, the operator**
-1. Install [uv](https://docs.astral.sh/uv/) and Python ≥ 3.10; for MStitch also the *Visual Studio Build Tools* ("Desktop development with C++").
-2. Install MStitch into the Python that `mc-operator` calls (Settings → *MStitch command*, by default `python -m mstitch`); the same line again updates it:
-   ```
-   python -m pip install --upgrade "mstitch[cuda] @ git+https://github.com/andryushonny/MStitch"
-   python -m mstitch --help
-   ```
+1. Nothing to install for stitching: at its first start `mc-operator` installs [MStitch](https://github.com/andryushonny/MStitch) by itself (Python included, into `%LOCALAPPDATA%\MControl\mstitch`, a few minutes, shown in the status bar) and keeps it up to date at every start. Settings → *MStitch* → *Install / update* does it on demand.
+2. For your own Python scripts only: install [uv](https://docs.astral.sh/uv/) and see [Python API](#python-api).
 3. Download `mc-operator.exe` from [Releases](../../releases) and run it. It finds the server on the local network (or type its address in Settings → *Server*). The status bar turns green: *Connected*.
 
 **3. The two PCs.** Any local network works. The simplest and fastest is a direct cable with fixed addresses, e.g. PC 1 `192.168.50.1`, PC 2 `192.168.50.2`, mask `255.255.255.0`. If PC 2 cannot connect, check with `Test-NetConnection 192.168.50.1 -Port 5160` in PowerShell on PC 2.
@@ -125,11 +121,12 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Overlap quick / quality | 0.25 / 0.35 | part of the field neighbouring frames share |
 | Quality rounds | 3 | quality scans in rounds, the best kept (quick: always 1) |
 | Autofocus while scanning, window | on, ±50 µm | how far from where the scan started focus may go |
+| Autofocus: Fast / **Precise** / Stacked | Precise | *Fast*: only clearly blurred frames are refocused (climbing in z). *Precise*: also every few frames and at any small drop: 5 frames half a depth of field apart, the peak fitted (to about a tenth of the depth of field), approached from below. *Stacked*: Precise, and 3 frames per place merged so everything is sharp on a relief deeper than the depth of field (scans about 3× longer). Sharpness is Tenengrad on the full-resolution green, over the most detailed quarter of the frame |
 | Settle before a frame, Backlash approach | 30 ms, 20 µm | still and backlash-free frames |
 | Flat field strength | 1 | how much of the vignetting is divided out |
 | Export overlap | 20 µm | each exported square reaches this far past its crosses: every cross whole in every picture |
 | Export transparency | 70 % | the selections' layers in the DXF (AutoCAD's layer transparency) |
-| MStitch command | `python -m mstitch` | how the stitcher is called |
+| MStitch | installed by itself | *Install / update*; *MStitch command* only to use a Python of your own |
 
 ## How the stitching reaches a micron
 

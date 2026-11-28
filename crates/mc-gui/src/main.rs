@@ -12,6 +12,7 @@ mod focus;
 mod flat;
 mod geom;
 mod keys;
+mod mstitch_setup;
 mod litho;
 mod link;
 mod map;
@@ -155,6 +156,9 @@ pub struct App {
     pub keys_open: bool,
     /// what the hand check last looked at, and what it found (shown in the Lattice panel)
     pub hand_key: String,
+    /// MStitch being checked / installed / updated in the background
+    pub mstitch_note: String,
+    pub mstitch_setup: Option<std::sync::Arc<std::sync::Mutex<mstitch_setup::State>>>,
     pub hand_note: Option<(String, bool)>,
     pub capturing: Option<keys::Act>,
     /// learning from a corner of the substrate: its name ([+1 left / -1 right, +1 bottom / -1 top]) and the
@@ -256,6 +260,8 @@ impl App {
             keys: keys::Keys::load(stored("keys")),
             keys_open: false,
             hand_key: String::new(),
+            mstitch_setup: None,
+            mstitch_note: String::new(),
             hand_note: None,
             capturing: None,
             flat_job: None,
@@ -856,7 +862,7 @@ impl App {
             step_um: self.proj.step_um,
             mstitch: self.proj.scan.mstitch.clone(),
             wb: self.proj.wb,
-            focus: focus::Settings { on: self.proj.scan.autofocus, drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um },
+            focus: focus::Settings { on: self.proj.scan.autofocus, drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective) },
             surface: Some(self.proj.path("surface.csv")),
             anchors: self.anchors_for(sel),
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
@@ -882,6 +888,37 @@ impl App {
             }
         }
         v
+    }
+
+    /// MStitch checked at start (installed or updated when needed) and on Settings' button.
+    pub fn setup_mstitch(&mut self, force: bool) {
+        if self.mstitch_setup.is_none() {
+            self.mstitch_setup = Some(mstitch_setup::start(self.proj.scan.mstitch.clone(), force));
+        }
+    }
+
+    fn poll_mstitch(&mut self) {
+        if self.frame_no == 2 && self.mstitch_setup.is_none() {
+            self.setup_mstitch(false);
+        }
+        let Some(st) = self.mstitch_setup.clone() else { return };
+        let done = st.lock().unwrap().done.take();
+        if let Some(r) = done {
+            self.mstitch_setup = None;
+            match r {
+                Ok((cmd, what)) => {
+                    if cmd != self.proj.scan.mstitch {
+                        self.proj.scan.mstitch = cmd;
+                        self.changed();
+                    }
+                    self.mstitch_note = what;
+                }
+                Err(e) => {
+                    self.mstitch_note = format!("MStitch could not be set up: {e}");
+                    self.message = self.mstitch_note.clone();
+                }
+            }
+        }
     }
 
     /// Which way the drawing's Y turns from its X on the stage: the map round the signed crosses compared with
@@ -1267,7 +1304,7 @@ impl App {
             return;
         }
         let link = self.link.clone();
-        let s = focus::Settings { on: true, drop: 1.0, max_um: self.proj.scan.focus_max_um, settle_ms: self.proj.scan.settle_ms, window_um: self.proj.scan.focus_window_um };
+        let s = focus::Settings { on: true, drop: 1.0, max_um: self.proj.scan.focus_max_um, settle_ms: self.proj.scan.settle_ms, window_um: self.proj.scan.focus_window_um, mode: focus::Mode::Precise, dof_um: focus::dof_um(&self.proj.optics().objective) };
         let dir = self.proj.path("focus");
         let surface = Some(self.proj.path("surface.csv"));
         let out = Arc::new(Mutex::new(None));
@@ -1485,6 +1522,7 @@ impl eframe::App for App {
         self.poll_zcal();
         self.poll_corner();
         self.check_hand();
+        self.poll_mstitch();
         if let Some(a) = self.link.state.lock().unwrap().alert.take() {
             self.message = a;
         }

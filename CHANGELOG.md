@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.32
+- Autofocus, three ways (Settings, with Autofocus on): **Fast** (only clearly blurred frames, climbing in z), **Precise** (default: also every 4th frame and at any drop below 90 %: 5 frames half a depth of field apart from the top down, the peak from a Gaussian through the best three, approached from below), **Stacked** (Precise, and 3 frames per place merged cell by cell from the sharpest). Steps from the objective's depth of field (10x about 9.7 um, 50x about 1.1 um).
+- Sharpness is now Tenengrad: the squared Sobel gradient of the full-resolution green plane above the sensor's noise (Immerkaer), over the most detailed quarter of the frame; it was the variance of the Laplacian at half resolution, which noise flattened. The default for "blurred below" is 80 % (was 50 %).
+- MStitch installs itself: at start the program checks it; if missing it fetches uv, Python 3.12 and the latest MStitch release (a prebuilt wheel, no compiler) into %LOCALAPPDATA%\MControl\mstitch and uses it; that copy is updated when a new release is out. Settings → MStitch → Install / update. A Python of your own is left alone.
+
 ## 0.6.31
 - No more *Make base* (and no "base" mark): *Move map* stays as it is.
 - Selection cards all as wide as the panel, their buttons alike (one size, wrapped onto a second row when narrow), space between cards.
