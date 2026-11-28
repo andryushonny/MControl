@@ -53,9 +53,9 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
    Ctrl+C stops it; before exiting it stops the stage and switches the laser, motors and light off.
 
 **2. PC 2, the operator**
-1. Nothing to install for stitching: at its first start `mc-operator` installs [MStitch](https://github.com/andryushonny/MStitch) by itself (Python included, into `%LOCALAPPDATA%\MControl\mstitch`, a few minutes, shown in the status bar) and keeps it up to date at every start. Settings → *MStitch* → *Install / update* does it on demand.
-2. For your own Python scripts only: install [uv](https://docs.astral.sh/uv/) and see [Python API](#python-api).
-3. Download `mc-operator.exe` from [Releases](../../releases) and run it. It finds the server on the local network (or type its address in Settings → *Server*). The status bar turns green: *Connected*.
+1. Download `mc-operator.exe` from [Releases](../../releases) and run it. It finds the server on the local network (or type its address in Settings → *Server*). The status bar turns green: *Connected*.
+2. Nothing to install for stitching: at its first start `mc-operator` installs [MStitch](https://github.com/andryushonny/MStitch) by itself (Python included, into `%LOCALAPPDATA%\MControl\mstitch`, a few minutes, shown in the status bar) and keeps it up to date at every start. Settings → *MStitch* → *Install / update* does it on demand.
+3. For your own Python scripts only: install [uv](https://docs.astral.sh/uv/) and see [Python API](#python-api).
 
 **3. The two PCs.** Any local network works. The simplest and fastest is a direct cable with fixed addresses, e.g. PC 1 `192.168.50.1`, PC 2 `192.168.50.2`, mask `255.255.255.0`. If PC 2 cannot connect, check with `Test-NetConnection 192.168.50.1 -Port 5160` in PowerShell on PC 2.
 
