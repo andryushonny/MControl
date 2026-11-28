@@ -19,5 +19,6 @@ egui_extras = { version = "0.37", default-features = false }
 zstd = { version = "0.13", default-features = false }
 zune-jpeg = "0.4"
 png = "0.17"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rfd = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

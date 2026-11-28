@@ -149,7 +149,12 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
                     blocks(ui, e.done as f32 / e.total.max(1) as f32, 180.0, &e.stage);
                 }
                 Some(Ok(p)) => {
-                    ui.label(RichText::new(format!("Drawing written: {}", p.display())).color(Color32::from_rgb(90, 210, 120)));
+                    ui.label(RichText::new(format!("Drawing written: {} (and the whole folder as .zip next to it)", p.display())).color(Color32::from_rgb(90, 210, 120)));
+                    if let Some(dir) = p.parent() {
+                        if ui.button("Open folder").on_hover_text("drawing.dxf + squares/: open the DXF in AutoCAD, the pictures come with it; or send the .zip").clicked() {
+                            crate::export::reveal(dir);
+                        }
+                    }
                 }
                 Some(Err(m)) => {
                     ui.label(RichText::new(format!("Export failed: {m}")).color(Color32::from_rgb(230, 90, 70)));
@@ -403,6 +408,9 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                 let out: Vec<usize> = app.proj.sample().crosses.iter().enumerate().filter(|(_, c)| c.label.is_some_and(|l| l[0] < 1 || l[1] < 1 || l[0] > d.n[0] || l[1] > d.n[1])).map(|(k, _)| k + 1).collect();
                 if !out.is_empty() {
                     ui.label(RichText::new(format!("crosses {out:?}: numbers outside 1..{} of this drawing", d.n[0])).color(Color32::from_rgb(240, 90, 70)).size(11.0));
+                }
+                if let Some((t, bad)) = &app.hand_note {
+                    ui.label(RichText::new(t).size(11.0).color(if *bad { Color32::from_rgb(240, 90, 70) } else { Color32::GRAY }));
                 }
                 if let Some(l) = &app.proj.sample().lattice {
                     let p = l.pitch();

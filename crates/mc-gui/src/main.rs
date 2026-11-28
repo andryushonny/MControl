@@ -147,6 +147,9 @@ pub struct App {
     /// every action's key (the Keys window), and the action waiting for its new key
     pub keys: keys::Keys,
     pub keys_open: bool,
+    /// what the hand check last looked at, and what it found (shown in the Lattice panel)
+    pub hand_key: String,
+    pub hand_note: Option<(String, bool)>,
     pub capturing: Option<keys::Act>,
     /// learning from a corner of the substrate: its name ([+1 left / -1 right, +1 bottom / -1 top]) and the
     /// frames being taken; then the corner found, waiting for which edge runs left-right
@@ -238,6 +241,8 @@ impl App {
             finished: None,
             keys: keys::Keys::load(stored("keys")),
             keys_open: false,
+            hand_key: String::new(),
+            hand_note: None,
             capturing: None,
             flat_job: None,
             zcal: None,
@@ -397,7 +402,7 @@ impl App {
             }
         }
         let m: Vec<(P2, [i32; 2])> = signed.iter().cloned().chain(found.iter().cloned()).collect();
-        if let Ok(nl) = if smp.design.is_some() { geom::Lattice::fit_square(&m) } else { geom::Lattice::fit(&m) } {
+        if let Ok(nl) = smp.fit_marks(&m) {
             l = nl;
         }
         }
@@ -407,7 +412,7 @@ impl App {
         }
         let l0 = self.proj.sample().lattice.clone().unwrap();
         // a speck taken for a cross: off the fit by far more than the others
-        let fit = |m: &[(P2, [i32; 2])]| if smp.design.is_some() { geom::Lattice::fit_square(m) } else { geom::Lattice::fit(m) };
+        let fit = |m: &[(P2, [i32; 2])]| smp.fit_marks(m);
         let mut all: Vec<(P2, [i32; 2])> = signed.iter().cloned().chain(found.iter().cloned()).collect();
         for _ in 0..2 {
             let Ok(fl) = fit(&all) else { break };
@@ -863,6 +868,71 @@ impl App {
             }
         }
         v
+    }
+
+    /// Which way the drawing's Y turns from its X on the stage: the map round the signed crosses compared with
+    /// the drawing there, the lattice one way and mirrored (the numbers by each cross are not symmetric). Two
+    /// crosses in a row cannot tell, and a stage mirrored against the sample turned the drawing upside down in
+    /// the export; now the lattice takes the hand the map shows. Crosses signed so that they contradict it
+    /// (three or more, off a line): a warning, nothing changed.
+    fn check_hand(&mut self) {
+        let smp = self.proj.sample();
+        let (Some(d), Some(l)) = (smp.design.clone(), smp.lattice.clone()) else { return };
+        let Some(key) = litho::key(&d.name) else { return };
+        let marks: Vec<(P2, [i32; 2])> = smp.crosses.iter().filter_map(|c| c.label.map(|k| (c.at, k))).collect();
+        if marks.len() < 2 {
+            return;
+        }
+        // the map the crosses are on
+        let hand_now = smp.hand;
+        let found = smp.selections.iter().filter(|s| marks.iter().any(|m| s.rect.contains(m.0))).find_map(|s| self.map_of(s).map(|(p, a)| (p.pyr.clone(), a, s.best_scan().and_then(|b| b.map.clone()).unwrap_or_default())));
+        let Some((pyr, a, mname)) = found else { return };
+        let k = format!("{marks:?}|{}|{mname}|{:?}|{}", d.name, a, hand_now.unwrap_or(0.0));
+        if k == self.hand_key {
+            return;
+        }
+        self.hand_key = k;
+        let base = pyr.base();
+        let inv = a.inverse();
+        let grey = |p: P2| -> Option<f64> {
+            let uv = inv.apply(p);
+            base.sample(uv[0], uv[1]).map(|c| (c[0] as f64 + c[1] as f64 + c[2] as f64) / 3.0)
+        };
+        let crosses: Vec<[i32; 2]> = marks.iter().map(|m| m.1).take(8).collect();
+        let score = |h: f64| -> Option<(f64, geom::Lattice)> {
+            let lh = geom::Lattice::fit_square_hand(&marks, Some(h), true).ok()?;
+            Some((litho::likeness(key, &d, &lh, &crosses, a.scale(), &grey)?, lh))
+        };
+        let (Some((sp, lp)), Some((sm, lm))) = (score(1.0), score(-1.0)) else {
+            self.hand_note = None;
+            return;
+        };
+        let (best, sb, so, lb) = if sp >= sm { (1.0, sp, sm, lp) } else { (-1.0, sm, sp, lm) };
+        if sb < 0.25 || sb - so < 0.08 {
+            self.hand_note = Some((format!("drawing vs map: {sp:.2} / mirrored {sm:.2}, cannot tell"), false));
+            return;
+        }
+        let pitch = d.pitch[0].min(d.pitch[1]);
+        if lb.rms_um > 0.25 * pitch {
+            // the signed crosses themselves say the other hand: their numbers do not fit the drawing
+            self.hand_note = Some((format!("the crosses' numbers are mirrored against the drawing (map {sb:.2} vs {so:.2}): check the Y (or X) numbers"), true));
+            return;
+        }
+        self.hand_note = Some((format!("drawing vs map {sb:.2} (mirrored {so:.2}): lattice the drawing's way round"), false));
+        if l.hand() != best || hand_now != Some(best) {
+            let flip = l.hand() != best;
+            let s = self.proj.sample_mut();
+            s.hand = Some(best);
+            if flip {
+                s.auto_marks.clear();
+                s.auto_for.clear();
+            }
+            let _ = s.refit();
+            if flip {
+                self.message = "the lattice was mirrored against the drawing (its numbers by the crosses say so): turned the right way round; export again".into();
+            }
+            self.changed();
+        }
     }
 
     /// The objective's um/px corrected by the camera's scale against the drawing that a pinned stitch measured.
@@ -1348,6 +1418,8 @@ impl App {
                 st.lock().unwrap().stage = "drawing".into();
                 let path = out.join("drawing.dxf");
                 export::write_dxf(&path, &lat, orient, &layers, &extent)?;
+                st.lock().unwrap().stage = "zipping".into();
+                export::zip_folder(&out)?;
                 Ok(path)
             })();
             st.lock().unwrap().result = Some(r);
@@ -1385,6 +1457,7 @@ impl eframe::App for App {
         self.poll_flat();
         self.poll_zcal();
         self.poll_corner();
+        self.check_hand();
         if let Some(a) = self.link.state.lock().unwrap().alert.take() {
             self.message = a;
         }

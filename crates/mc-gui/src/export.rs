@@ -306,7 +306,8 @@ pub fn write_dxf(path: &Path, l: &Lattice, o: Orient, layers: &[(String, [u8; 3]
     for (name, _, rect, squares) in layers.iter().rev() {
         let lay = layer_name(name);
         for sq in squares {
-            let rel = sq.file.strip_prefix(base).unwrap_or(&sq.file).to_string_lossy().replace('\\', "/");
+            // relative to the drawing, as AutoCAD writes it (.\squares\...): the folder can go anywhere, zipped or not
+            let rel = format!(".\\{}", sq.file.strip_prefix(base).unwrap_or(&sq.file).to_string_lossy().replace('/', "\\"));
             // the square's lower left corner in the drawing; one picture pixel is pitch / pixels
             let (i, j) = (sq.cell[0] as f64, sq.cell[1] as f64);
             let c = [cad(l, o, i, j), cad(l, o, i + 1.0, j), cad(l, o, i, j + 1.0), cad(l, o, i + 1.0, j + 1.0)];
@@ -527,4 +528,39 @@ mod tests {
     fn geom_add(a: P2, b: P2) -> P2 {
         [a[0] + b[0], a[1] + b[1]]
     }
+}
+
+/// The export folder as one zip next to it (drawing + every picture, paths kept): open the DXF from the unpacked
+/// folder in AutoCAD and the pictures are there.
+pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let out = dir.with_extension("zip");
+    let f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipWriter::new(f);
+    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let top = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "export".into());
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let mut list: Vec<_> = std::fs::read_dir(&d).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        list.sort();
+        for p in list {
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            z.start_file(format!("{top}/{rel}"), opt).map_err(|e| e.to_string())?;
+            z.write_all(&std::fs::read(&p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        }
+    }
+    z.finish().map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Show a folder in the system's file manager.
+pub fn reveal(p: &Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
 }

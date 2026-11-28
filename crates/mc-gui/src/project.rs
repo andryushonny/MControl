@@ -115,6 +115,10 @@ pub struct Sample {
     /// the view is turned by this much (degrees) so the lattice stands level on the screen
     #[serde(default)]
     pub turn_deg: f64,
+    /// +1 / -1: how the drawing's Y turns from its X on the stage (the stage may be mirrored against the
+    /// sample), found by comparing the map with the drawing (its numbers are not symmetric); None: not known
+    #[serde(default)]
+    pub hand: Option<f64>,
 }
 
 impl Sample {
@@ -154,12 +158,21 @@ impl Sample {
     }
 
     pub fn new(name: &str) -> Sample {
-        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0 }
+        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None }
     }
 
     /// The box around all selections.
     pub fn extent(&self) -> Option<Rect> {
         self.selections.iter().map(|s| s.rect).reduce(|a, b| a.union(&b))
+    }
+
+    /// The lattice through these crosses: square with a drawing; the hand as found when the crosses cannot tell.
+    pub fn fit_marks(&self, marks: &[(P2, [i32; 2])]) -> Result<Lattice, String> {
+        if self.design.is_some() {
+            Lattice::fit_square_hand(marks, self.hand, false)
+        } else {
+            Lattice::fit_hand(marks, self.hand.unwrap_or(1.0))
+        }
     }
 
     pub fn refit(&mut self) -> Result<(), String> {
@@ -174,7 +187,7 @@ impl Sample {
             marks.extend(self.auto_marks.iter().cloned());
         }
         // the drawing's crosses are square: the lattice is too (shift, turn, one pitch; maybe mirrored)
-        let fit = if self.design.is_some() { Lattice::fit_square(&marks) } else { Lattice::fit(&marks) };
+        let fit = self.fit_marks(&marks);
         match fit {
             Ok(l) => {
                 self.lattice = Some(l);

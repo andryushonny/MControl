@@ -324,6 +324,18 @@ impl Lattice {
     /// Fit from crosses with known indices: 1 cross is not enough; 2 crosses: a square lattice (b is a turned by
     /// +90 degrees on the screen); 3 or more: a general one, least squares.
     pub fn fit(marks: &[(P2, [i32; 2])]) -> Result<Lattice, String> {
+        Lattice::fit_hand(marks, 1.0)
+    }
+
+    /// +1: b is a turned a quarter anticlockwise (x right, y up), -1: clockwise (the stage mirrored against the
+    /// sample). Two crosses cannot tell which: `hand` says it.
+    pub fn hand(&self) -> f64 {
+        if self.a[0] * self.b[1] - self.a[1] * self.b[0] >= 0.0 { 1.0 } else { -1.0 }
+    }
+
+    /// As `fit`, with two crosses b turned from a the way `hand` says.
+    pub fn fit_hand(marks: &[(P2, [i32; 2])], hand: f64) -> Result<Lattice, String> {
+        let s = if hand < 0.0 { -1.0 } else { 1.0 };
         match marks.len() {
             0 | 1 => Err("mark at least 2 crosses".into()),
             2 => {
@@ -334,10 +346,11 @@ impl Lattice {
                     return Err("the two crosses have the same number".into());
                 }
                 // v = di a + dj b with b = R90 a = (-a_y, a_x): solve the 2x2 system for a
+                // v = di a + dj s R90 a
                 let v = sub(p1, p0);
                 let det = di * di + dj * dj;
-                let a = [(di * v[0] + dj * v[1]) / det, (di * v[1] - dj * v[0]) / det];
-                let b = [-a[1], a[0]];
+                let a = [(di * v[0] + s * dj * v[1]) / det, (di * v[1] - s * dj * v[0]) / det];
+                let b = [-s * a[1], s * a[0]];
                 let origin = sub(p0, add(mul(a, k0[0] as f64), mul(b, k0[1] as f64)));
                 Ok(Lattice { origin, a, b, rms_um: 0.0 })
             }
@@ -386,11 +399,22 @@ impl Lattice {
     /// drawing's crosses, which are square. 2 crosses: as `fit`; 3 or more: least squares, b turned either way
     /// from a (the stage may be mirrored against the drawing), the better one.
     pub fn fit_square(marks: &[(P2, [i32; 2])]) -> Result<Lattice, String> {
+        Lattice::fit_square_hand(marks, None, false)
+    }
+
+    /// As `fit_square`; `hand`: the way b turns from a when the crosses cannot tell (all on one line), or always
+    /// when `force`.
+    pub fn fit_square_hand(marks: &[(P2, [i32; 2])], hand: Option<f64>, force: bool) -> Result<Lattice, String> {
         if marks.len() < 3 {
-            return Lattice::fit(marks);
+            return Lattice::fit_hand(marks, hand.unwrap_or(1.0));
         }
         let mut best: Option<Lattice> = None;
-        for s in [1.0, -1.0] {
+        let order: Vec<f64> = match hand {
+            Some(h) if force => vec![h.signum()],
+            Some(h) => vec![h.signum(), -h.signum()],
+            None => vec![1.0, -1.0],
+        };
+        for s in order {
             // p = o + i a + j s R90 a, R90 a = (-a_y, a_x); unknowns o_x, o_y, a_x, a_y
             let mut m = [[0.0f64; 5]; 4];
             for (p, k) in marks {
@@ -409,7 +433,8 @@ impl Lattice {
             let b = [-s * a[1], s * a[0]];
             let l = Lattice { origin: [x[0], x[1]], a, b, rms_um: 0.0 };
             let rms = (marks.iter().map(|(p, k)| len(sub(*p, l.at(k[0] as f64, k[1] as f64))).powi(2)).sum::<f64>() / marks.len() as f64).sqrt();
-            if best.as_ref().is_none_or(|b| rms < b.rms_um) {
+            // the other hand only if clearly better (crosses on one line fit both alike)
+            if best.as_ref().is_none_or(|b| rms + 0.05 < b.rms_um) {
                 best = Some(Lattice { rms_um: rms, ..l });
             }
         }
