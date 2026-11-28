@@ -191,6 +191,9 @@ impl Dxf {
         let mut objects = String::new();
         if !self.images.is_empty() {
             for (name, cpp, flags, ent) in [("RASTERVARIABLES", "AcDbRasterVariables", 0, 0), ("IMAGE", "AcDbRasterImage", 2175, 1), ("IMAGEDEF", "AcDbRasterImageDef", 0, 0), ("IMAGEDEF_REACTOR", "AcDbRasterImageDefReactor", 1, 0)] {
+                if template.replace('\r', "").contains(&format!("CLASS\n  1\n{name}\n")) {
+                    continue;
+                }
                 pair(&mut classes, 0, "CLASS");
                 pair(&mut classes, 1, name);
                 pair(&mut classes, 2, cpp);
@@ -284,6 +287,18 @@ mod tests {
 
     /// Built on Windows the template comes with CR LF line ends (git checks text out so): the markers must
     /// still be replaced (else the drawing is the empty template, as exported up to 0.6.19).
+    /// Each class once: a class twice (RASTERVARIABLES was) and AutoCAD / TrueView show no pictures.
+    #[test]
+    fn classes_once() {
+        let mut d = super::Dxf::new();
+        d.layer("L", 1, None);
+        d.image("L", "a.png", [10, 10], [0.0, 0.0], 1.0, 1.0);
+        let t = d.text_out_with(super::TEMPLATE);
+        for c in ["RASTERVARIABLES", "IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR"] {
+            assert_eq!(t.matches(&format!("CLASS\n  1\n{c}\n")).count(), 1, "{c}");
+        }
+    }
+
     #[test]
     fn crlf_template() {
         let crlf = super::TEMPLATE.replace("\r\n", "\n").replace('\n', "\r\n");

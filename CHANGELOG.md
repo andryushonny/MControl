@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.28
+- Fixed: AutoCAD / DWG TrueView showed the DXF without its pictures. The RASTERVARIABLES class was declared twice (once in the template, once more with the pictures); now each class once.
+
 ## 0.6.27
 - Fixed: the exported pictures could be upside down against the drawing. Two signed crosses in a row cannot tell which way the drawing's Y runs, and on a stage mirrored against the sample the lattice took the wrong way: the crosses still fell on crosses (they are symmetric), but everything between them was mirrored (seen on a real export: 156 of 160 crosses with their numbers match the drawing only flipped). Now the map round the signed crosses is compared with the lithography drawing both ways (the numbers by each cross are not symmetric) and the lattice takes the way the map shows; the Lattice panel says what it found. Crosses signed so that they contradict the drawing: a red warning. Export again after updating (the stitched maps are fine).
 - Export for AutoCAD: picture paths written as AutoCAD writes them (.\squares\...), so the drawing opens with its pictures wherever the folder is; the whole export folder is also packed into a .zip next to it (one file to send); *Open folder* button when done.
