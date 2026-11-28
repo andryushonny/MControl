@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.26
+- One drawing for all ticked selections: each a layer of its own, 70 % transparent (Settings, *Export transparency, %*; AutoCAD's layer transparency, changeable there), so where selections overlap both show and their crosses can be compared. The drawing's extent is that of the ticked selections.
+- The original lithography drawing (opt_7x7 or el_lit_mark, as chosen in the Lattice panel) at the bottom, on its own grey layers LITHO_*: every outline of the original DXF (blocks exploded, arcs and hatches as outlines) round the exported squares, in its own coordinates, the same as the pictures'. Kept in the program (litho/*.zst, made by litho/flatten.py).
+- No more crosses of our own (DRAWING_CROSSES): only the drawing's.
+
 ## 0.6.25
 - Export with overlap (Settings, *Export overlap, um*, default 20): each square's picture reaches that far past its four crosses on every side, so every cross is whole in each of the four pictures round it and neighbours overlap (the same map there, the same warp). In AutoCAD a picture can be checked against its neighbours and moved by hand. 0: edge to edge as before.
 

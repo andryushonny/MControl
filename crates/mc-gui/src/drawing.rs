@@ -9,7 +9,7 @@ const MODEL_SPACE: &str = "17";
 const LAYER_TABLE: &str = "1";
 const PLOT_STYLE: &str = "13";
 const MATERIAL: &str = "21";
-const FIRST_FREE: u64 = 0x32;
+const FIRST_FREE: u64 = 0x33;
 
 pub struct Dxf {
     next: u64,
@@ -53,6 +53,11 @@ impl Dxf {
 
     /// colour: AutoCAD index 1..255; rgb: true colour shown instead when given
     pub fn layer(&mut self, name: &str, color: u8, rgb: Option<[u8; 3]>) {
+        self.layer_t(name, color, rgb, 0);
+    }
+
+    /// As `layer`, `transparency` % transparent (0..90, AutoCAD's layer transparency: changeable there)
+    pub fn layer_t(&mut self, name: &str, color: u8, rgb: Option<[u8; 3]>, transparency: u8) {
         let h = self.handle();
         let o = &mut self.layers;
         pair(o, 0, "LAYER");
@@ -70,6 +75,11 @@ impl Dxf {
         pair(o, 370, -3);
         pair(o, 390, PLOT_STYLE);
         pair(o, 347, MATERIAL);
+        if transparency > 0 {
+            let alpha = (255.0 * (100.0 - transparency.min(90) as f64) / 100.0).round() as u32;
+            pair(o, 1001, "AcCmTransparency");
+            pair(o, 1071, 0x0200_0000u32 | alpha);
+        }
     }
 
     fn entity(&mut self, kind: &str, layer: &str) -> String {

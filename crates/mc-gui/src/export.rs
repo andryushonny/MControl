@@ -45,6 +45,10 @@ pub struct Orient {
     /// how far each square's picture reaches past its crosses on every side (um): the crosses whole in every
     /// picture, neighbours overlapping (the same map there), so a picture can be checked and moved by hand
     pub pad_um: f64,
+    /// % transparency of the selections' layers in the DXF (AutoCAD's layer transparency), to see overlaps
+    pub transparency: u8,
+    /// the lithography drawing to put under everything (litho::key)
+    pub litho: Option<&'static str>,
 }
 
 impl Orient {
@@ -54,12 +58,12 @@ impl Orient {
         let (a, b) = (v.dir_to_screen(l.a), v.dir_to_screen(l.b));
         let swap = b[0].abs() > a[0].abs();
         let (h, vert) = if swap { (b, a) } else { (a, b) };
-        Orient { sx: if h[0] >= 0.0 { 1.0 } else { -1.0 }, sy: if vert[1] >= 0.0 { 1.0 } else { -1.0 }, swap, design: None, n: None, pad_um: 0.0 }
+        Orient { sx: if h[0] >= 0.0 { 1.0 } else { -1.0 }, sy: if vert[1] >= 0.0 { 1.0 } else { -1.0 }, swap, design: None, n: None, pad_um: 0.0, transparency: 0, litho: None }
     }
 
     /// As the lithography drawing stands: X to the right, Y up, every cross at its drawing coordinates.
     pub fn drawing(d: &crate::project::Design) -> Orient {
-        Orient { sx: 1.0, sy: -1.0, swap: false, design: Some([d.origin[0], d.origin[1], d.pitch[0], d.pitch[1]]), n: Some(d.n), pad_um: 0.0 }
+        Orient { sx: 1.0, sy: -1.0, swap: false, design: Some([d.origin[0], d.origin[1], d.pitch[0], d.pitch[1]]), n: Some(d.n), pad_um: 0.0, transparency: 0, litho: crate::litho::key(&d.name) }
     }
 
     /// (horizontal, vertical) pitch, um
@@ -264,8 +268,37 @@ pub fn write_dxf(path: &Path, l: &Lattice, o: Orient, layers: &[(String, [u8; 3]
     let base = path.parent().unwrap_or(Path::new("."));
     d.layer("LATTICE", 1, None);
     d.layer("LATTICE_NUMBERS", 1, None);
+    // the original lithography drawing, at the bottom: its own layers, grey
+    let cells_all = cells_in_design(l, extent, o.n);
+    let mut litho = vec![];
+    if let Some(k) = o.litho {
+        if !cells_all.is_empty() {
+            // the drawing round the exported squares, a pitch more on every side
+            let (ph, pv) = o.pitch(l);
+            let mut lo = [f64::MAX; 2];
+            let mut hi = [f64::MIN; 2];
+            for c in &cells_all {
+                for (di, dj) in [(0.0, 0.0), (1.0, 1.0)] {
+                    let q = cad(l, o, c[0] as f64 + di, c[1] as f64 + dj);
+                    lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+                    hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+                }
+            }
+            litho = crate::litho::outlines(k, [lo[0] - ph, lo[1] - pv], [hi[0] + ph, hi[1] + pv]);
+        }
+    }
+    let mut litho_layers: Vec<String> = litho.iter().map(|x| format!("LITHO_{}", layer_name(&x.layer))).collect();
+    litho_layers.dedup();
+    litho_layers.sort();
+    litho_layers.dedup();
+    for n in &litho_layers {
+        d.layer(n, 8, None);
+    }
+    for x in &litho {
+        d.polyline(&format!("LITHO_{}", layer_name(&x.layer)), &x.pts, x.closed);
+    }
     for (name, color, _, _) in layers {
-        d.layer(&layer_name(name), aci(*color), Some(*color));
+        d.layer_t(&layer_name(name), aci(*color), Some(*color), o.transparency);
         d.layer(&format!("{}_OUTLINE", layer_name(name)), aci(*color), Some(*color));
     }
     let (ph, pv) = o.pitch(l);
@@ -304,18 +337,6 @@ pub fn write_dxf(path: &Path, l: &Lattice, o: Orient, layers: &[(String, [u8; 3]
         }
         for j in j0..=j1 + 1 {
             d.line("LATTICE", cad(l, o, i0 as f64, j as f64), cad(l, o, (i1 + 1) as f64, j as f64));
-        }
-        // the drawing's own crosses, to check the overlay against the lithography drawing
-        if o.design.is_some() {
-            d.layer("DRAWING_CROSSES", 3, None);
-            for j in j0..=j1 + 1 {
-                for i in i0..=i1 + 1 {
-                    let c = cad(l, o, i as f64, j as f64);
-                    let r = ph.min(pv) * 0.025;
-                    d.line("DRAWING_CROSSES", [c[0] - r, c[1]], [c[0] + r, c[1]]);
-                    d.line("DRAWING_CROSSES", [c[0], c[1] - r], [c[0], c[1] + r]);
-                }
-            }
         }
         let h = ph.min(pv) * 0.06;
         for c in &cells {
@@ -464,6 +485,43 @@ mod tests {
         }
         // the drawing: cross (X, Y) at the drawing's place
         assert_eq!(cad(&l, o, 4.0, 5.0), [-500.0 + 300.0, 300.0 + 400.0]);
+    }
+
+    /// Two overlapping selections on the optical drawing: one DXF, a transparent layer each, the lithography
+    /// drawing under them, nothing past cross 30.
+    #[test]
+    fn two_layers_over_the_lithography_drawing() {
+        let d = crate::project::Design::builtins()[0].clone();
+        // the lattice: cross (X, Y) at stage (200 X, 200 Y)
+        let l = Lattice::fit_square(&[([200.0, 200.0], [1, 1]), ([400.0, 200.0], [2, 1]), ([200.0, 400.0], [1, 2])]).unwrap();
+        let mut o = Orient::drawing(&d);
+        o.pad_um = 20.0;
+        o.transparency = 70;
+        assert_eq!(o.litho, Some("opt"));
+        let umpp = 2.0;
+        let map = Rgb { w: 400, h: 400, px: vec![150; 400 * 400 * 3] };
+        let dir = std::env::temp_dir().join(format!("mc-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (r1, r2) = (Rect { x0: 5600.0, y0: 5600.0, x1: 6300.0, y1: 6300.0 }, Rect { x0: 5900.0, y0: 5900.0, x1: 6500.0, y1: 6500.0 });
+        let mut layers = vec![];
+        for (k, r) in [r1, r2].iter().enumerate() {
+            let a = Affine([umpp, 0.0, r.x0, 0.0, umpp, r.y0]);
+            let sq = cut(&Source { rect: *r, map: &map, to_stage: a, opacity: 1.0 }, &l, o, umpp, &dir.join(format!("s{k}")), &mut |_, _| {}).unwrap();
+            assert!(sq.iter().all(|s| exists(s.cell, Some([30, 30]))));
+            layers.push((format!("Sel {k}"), [255, 0, 0], *r, sq));
+        }
+        let path = dir.join("drawing.dxf");
+        write_dxf(&path, &l, o, &layers, &r1.union(&r2)).unwrap();
+        let t = std::fs::read_to_string(&path).unwrap();
+        assert!(t.contains("LITHO_"), "no lithography layer");
+        assert!(t.contains("AcCmTransparency"));
+        assert!(!t.contains("31,"), "a square past cross 30");
+        // the lithography first (under the pictures)
+        let ents = &t[t.find("ENTITIES").unwrap()..];
+        assert!(ents.find("LITHO_1\n").unwrap() < ents.find("\nIMAGE\n").unwrap());
+        // no crosses of our own: only the drawing's
+        assert!(!t.contains("DRAWING_CROSSES"));
+        eprintln!("{}", path.display());
     }
 
     fn geom_add(a: P2, b: P2) -> P2 {

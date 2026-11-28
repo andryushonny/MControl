@@ -533,7 +533,7 @@ mod e2e {
                 marks.push(Cross { at: p, label: Some([(x / 100.0) as i32, (y / 100.0) as i32]) });
             }
             assert!(worst < 0.2, "crosses off by {worst} um");
-            proj.sample_mut().selections[0].scans.push(Scan { mode, frames: format!("scans/{}/frames", mode.name()), map: Some(format!("scans/{}/map", mode.name())), n_frames: n, when: "e2e".into(), note: String::new() });
+            proj.sample_mut().selections[0].scans.push(Scan { variant: None, mode, frames: format!("scans/{}/frames", mode.name()), map: Some(format!("scans/{}/map", mode.name())), n_frames: n, when: "e2e".into(), note: String::new() });
             result = Some((map, a, umpp, marks));
         }
         let Some((map, a, umpp, marks)) = result else {
@@ -670,7 +670,7 @@ mod e2e_lens {
                     Ok(()) => {
                         ok = Some(load_map(&base.join("map")).unwrap());
                         let rel = format!("scans/s{n}_{attempt}");
-                        proj.selection_mut(id).unwrap().scans.push(crate::project::Scan { mode: Mode::Quick, frames: format!("{rel}/frames"), map: Some(format!("{rel}/map")), n_frames: 0, when: "e2e".into(), note: String::new() });
+                        proj.selection_mut(id).unwrap().scans.push(crate::project::Scan { variant: None, mode: Mode::Quick, frames: format!("{rel}/frames"), map: Some(format!("{rel}/map")), n_frames: 0, when: "e2e".into(), note: String::new() });
                         break;
                     }
                     Err(e) => println!("selection {n}, attempt {attempt}: {e}"),

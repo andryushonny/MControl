@@ -12,6 +12,7 @@ mod focus;
 mod flat;
 mod geom;
 mod keys;
+mod litho;
 mod link;
 mod map;
 mod panels;
@@ -1308,6 +1309,7 @@ impl App {
         };
         let mut orient = orient;
         orient.pad_um = self.proj.scan.export_pad_um;
+        orient.transparency = self.proj.scan.export_transparency;
         // what to cut: selections marked "cut" that have a map, top of the list first
         let mut items = vec![];
         let mut skipped = vec![];
@@ -1326,7 +1328,9 @@ impl App {
             return;
         }
         let out = self.proj.path(&format!("export/{}_{}", export::layer_name(&sample.name), now_text().replace([':', ' '], "-")));
-        let extent = sample.extent().unwrap();
+        // the ticked selections together: one drawing, a layer each (they may overlap: the overlap shows how
+        // well they agree)
+        let extent = items.iter().skip(1).fold(items[0].2, |r, it| r.union(&it.2));
         let st = Arc::new(Mutex::new(ExportState { done: 0, total: items.len(), stage: "cutting".into(), result: None }));
         self.export = Some(st.clone());
         std::thread::spawn(move || {
