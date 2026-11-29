@@ -30,6 +30,17 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
                 app.link.send(json!({"cmd": "snap"}));
             }
+            let busy_r = app.raman_job.is_some();
+            let rl = if busy_r { RichText::new("Raman...").color(Color32::from_rgb(255, 120, 255)) } else { RichText::new(with_key("Raman", app.keys.text(crate::keys::Act::Raman))) };
+            let rb = ui.add_enabled(!busy_r, egui::Button::new(rl)).on_hover_text(format!(
+                "a Raman spectrum where the red ring is (the laser spot), with a frame of the place: lamp off, dark, laser {} mW for {} ms x {}, laser off, lamp back. Right click: the Raman window",
+                app.proj.raman.laser_mw, app.proj.raman.integration_ms, app.proj.raman.average));
+            if rb.clicked() {
+                app.raman_measure();
+            }
+            if rb.secondary_clicked() {
+                app.raman_open = !app.raman_open;
+            }
             if ui.button(RichText::new(with_key("Stop", app.keys.text(crate::keys::Act::Stop))).color(Color32::from_rgb(255, 120, 100))).on_hover_text("stops the stage and the scan; the queue pauses").clicked() {
                 app.stop_all();
             }
@@ -813,27 +824,9 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Backlash approach, um");
             changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.back_um).range(0.0..=500.0)).changed();
             ui.end_row();
-            ui.label("Stacked quality scans");
-            ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut app.proj.scan.stack_on, "on").on_hover_text("the whole area once at each height, then each place's layers merged (everything sharp) and the relief measured for the lab journal's 3D view; autofocus is off for them").changed();
-                ui.add_enabled_ui(app.proj.scan.stack_on, |ui| {
-                    changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.stack_layers).range(2..=41)).changed();
-                    ui.label("layers,");
-                    changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.stack_step_um).speed(0.1).range(0.1..=50.0)).changed();
-                    ui.label("um apart");
-                    let dof = crate::focus::dof_um(&app.proj.optics().objective);
-                    ui.label(RichText::new(format!("(depth {:.1} um around the start z; depth of field {:.1} um: a step of about {:.1})", (app.proj.scan.stack_layers.max(2) - 1) as f64 * app.proj.scan.stack_step_um, dof, dof / 2.0)).weak().size(11.0));
-                });
-            });
-            ui.end_row();
-            if app.proj.scan.stack_on {
-                ui.label("");
-                ui.label(RichText::new(format!("⚠ Very slow: every place is taken {} times, a quality scan takes about {}x as long (and as much disk while it runs). Autofocus is off for stacked scans.", app.proj.scan.stack_layers.max(2), app.proj.scan.stack_layers.max(2))).color(Color32::from_rgb(250, 200, 60)));
-                ui.end_row();
-            }
             ui.label("Autofocus while scanning");
             ui.horizontal(|ui| {
-                let word = if app.proj.scan.autofocus { if app.proj.scan.stack_on { "on (quick scans; off while quality scans are Stacked)" } else { "on" } } else { "off" };
+                let word = if app.proj.scan.autofocus { "on" } else { "off" };
                 changed |= ui
                     .checkbox(&mut app.proj.scan.autofocus, word)
                     .on_hover_text("off: every frame at the z the scan began at, nothing searched or followed")
@@ -1862,5 +1855,123 @@ pub fn markdown(ui: &mut egui::Ui, text: &str) {
         } else {
             inline(ui, s, body, false);
         }
+    }
+}
+
+/// Raman: how spectra are taken, the laser spot, the spectra of this sample and the one picked, drawn.
+pub fn raman_window(app: &mut App, ctx: &egui::Context) {
+    if !app.raman_open {
+        return;
+    }
+    let mut open = true;
+    let mut changed = false;
+    egui::Window::new("Raman").open(&mut open).default_width(640.0).resizable(true).show(ctx, |ui| {
+        let (_, laser_now, laser_max) = app.link.lamps();
+        egui::Grid::new("raman_set").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            let r = &mut app.proj.raman;
+            ui.label("Laser");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(&mut r.laser_mw).range(0..=if laser_max > 0 { laser_max } else { 500 }).suffix(" mW")).changed();
+                ui.label(RichText::new(format!("on the sample; max {laser_max} mW. Thin dark flakes (BiSbTeSe) burn: start at 1-5 mW and check that a second spectrum matches the first")).weak().size(11.0));
+            });
+            ui.end_row();
+            ui.label("Integration");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(&mut r.integration_ms).range(10..=30_000).speed(10.0).suffix(" ms")).changed();
+                ui.label("x");
+                changed |= ui.add(egui::DragValue::new(&mut r.average).range(1..=50)).changed();
+                ui.label("averaged");
+                changed |= ui.checkbox(&mut r.dark, "dark first, subtracted").changed();
+            });
+            ui.end_row();
+            ui.label("");
+            let secs = r.seconds();
+            let warn = secs > 100.0;
+            ui.label(RichText::new(format!("{secs:.0} s per spectrum{}", if warn { ": too long for one command, at most 100 s" } else { "" })).color(if warn { Color32::from_rgb(250, 200, 60) } else { Color32::from_gray(150) }).size(11.0));
+            ui.end_row();
+            ui.label("Laser spot");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(&mut r.spot_um[0]).speed(0.1).suffix(" um")).changed();
+                changed |= ui.add(egui::DragValue::new(&mut r.spot_um[1]).speed(0.1).suffix(" um")).changed();
+                ui.label(RichText::new("from the frame centre: the red ring on the map").weak().size(11.0));
+            });
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            let busy = app.raman_job.is_some();
+            let can = !busy && app.link.stage_pos().is_some() && app.proj.raman.seconds() <= 100.0;
+            let label = match &app.raman_job {
+                Some(j) => format!("Taking: {}...", j.lock().unwrap().phase),
+                None => "Take spectrum".into(),
+            };
+            if ui.add_enabled(can, egui::Button::new(RichText::new(label).strong())).on_hover_text("bring the flake into the red ring first; the frame of the place is kept with the spectrum").clicked() {
+                app.raman_measure();
+            }
+            let sb = app.spot_job.is_some();
+            if ui.add_enabled(!sb && !busy && app.link.stage_pos().is_some(), egui::Button::new(if sb { "Finding..." } else { "Find spot" }))
+                .on_hover_text("lamp off, laser on at 1-2 mW, one frame: the brightest blob is the spot. Best on bare substrate, in focus")
+                .clicked()
+            {
+                app.find_laser_spot();
+            }
+            if laser_now > 0 {
+                ui.label(RichText::new(format!("LASER ON {laser_now} mW")).strong().color(Color32::from_rgb(255, 70, 70)));
+            }
+        });
+        ui.separator();
+        // the spectra of this sample, newest first
+        let spectra = app.proj.sample().spectra.clone();
+        if spectra.is_empty() {
+            ui.label(RichText::new("No spectra on this sample yet.").weak());
+        } else {
+            egui::ScrollArea::vertical().id_salt("raman_list").max_height(130.0).show(ui, |ui| {
+                for sp in spectra.iter().rev() {
+                    let peak = sp.peak.map(|p| format!("  line {:.1} ({:.0})", p[0], p[1])).unwrap_or_default();
+                    let t = format!("{}  {}  ({:.1}, {:.1}) um  {} mW, {} ms x {}  {}{peak}", sp.name, sp.when, sp.at_um[0], sp.at_um[1], sp.laser_mw, sp.integration_ms, sp.average, sp.objective);
+                    let r = ui.selectable_label(app.raman_sel == Some(sp.id), t);
+                    if r.clicked() {
+                        app.raman_sel = Some(sp.id);
+                    }
+                }
+            });
+        }
+        if let Some(id) = app.raman_sel {
+            ui.separator();
+            match &app.raman_data {
+                Some((i, Ok(d))) if *i == id => crate::raman::plot(ui, d, 260.0),
+                Some((i, Err(e))) if *i == id => {
+                    ui.label(RichText::new(e).color(Color32::from_rgb(255, 120, 100)));
+                }
+                _ => {}
+            }
+            if let Some(k) = app.proj.sample().spectra.iter().position(|x| x.id == id) {
+                ui.horizontal(|ui| {
+                    let sp = app.proj.sample().spectra[k].clone();
+                    ui.label(RichText::new(format!("{} in {}", sp.name, sp.dir)).weak().size(11.0));
+                    if ui.small_button("Open folder").clicked() {
+                        crate::export::reveal(&app.proj.path(&sp.dir));
+                    }
+                    if ui.small_button("Go there").on_hover_text("the stage to where it was taken (the spot on the same place)").clicked() {
+                        app.link.send(json!({"cmd": "goto", "x": sp.stage_um[0], "y": sp.stage_um[1], "z": sp.stage_um[2]}));
+                    }
+                    if ui.small_button("Forget").on_hover_text("off the list (its folder stays)").clicked() {
+                        app.proj.sample_mut().spectra.remove(k);
+                        app.raman_sel = None;
+                        changed = true;
+                    }
+                });
+                let mut c = app.proj.sample().spectra[k].comment.clone();
+                if ui.add(egui::TextEdit::singleline(&mut c).hint_text("note on this spectrum (into the lab journal)").desired_width(f32::INFINITY)).changed() {
+                    app.proj.sample_mut().spectra[k].comment = c;
+                    changed = true;
+                }
+            }
+        }
+    });
+    if changed {
+        app.dirty = true;
+    }
+    if !open {
+        app.raman_open = false;
     }
 }

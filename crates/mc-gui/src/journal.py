@@ -1,4 +1,4 @@
-"""MControl lab journal: what was done on a sample, in order, with the maps, the surfaces and the numbers.
+"""MControl lab journal: what was done on a sample, in order, with the maps, the Raman spectra and the numbers.
 
     python journal.py PROJECT_FOLDER OUT_FOLDER [SAMPLE_INDEX]
 
@@ -118,9 +118,6 @@ for s in smp.get("selections", []):
         mp = os.path.join(PROJ, sc["map"]) if sc.get("map") else None
         e["summary"] = load(os.path.join(mp, "summary.json"), {}) if mp else {}
         e["focus"] = rows(os.path.join(scan_dir, "focus.csv")) if scan_dir else []
-        # the relief only from Stacked scans (autofocus z is too coarse for a 3D view)
-        e["relief"] = rows(os.path.join(scan_dir, "relief.csv")) if scan_dir else []
-        e["stacked"] = load(os.path.join(scan_dir, "stacked.json"), {}) if scan_dir else {}
         e["objects"] = rows(os.path.join(mp, "objects.csv")) if mp else []
         e["map"] = mp
         e["t"] = when(e["summary"].get("when", "")) or when(sc.get("when", "")) or dt.datetime.min
@@ -150,45 +147,6 @@ def thumb(e, n):
         img.paste(im, (t["x"] // k, t["y"] // k), im)
     p = os.path.join(FIG, f"map_{n}.jpg")
     img.save(p, quality=85)
-    return p
-
-
-def surface(e, n):
-    """The relief a Stacked scan measured: per block, the height where it is sharpest, in 3D and as a heat map."""
-    pts = [(float(r["x_um"]), float(r["y_um"]), float(r["z_um"])) for r in e.get("relief", []) if r.get("z_um")]
-    if len(pts) < 4:
-        return None
-    a = np.array(pts)
-    x, y, z = a[:, 0], a[:, 1], a[:, 2]
-    fig = plt.figure(figsize=(6.2, 3.6))
-    ax = fig.add_subplot(1, 2, 1, projection="3d")
-    try:
-        if np.ptp(x) > 0 and np.ptp(y) > 0:
-            ax.plot_trisurf(x, y, z, cmap="viridis", linewidth=0.2, antialiased=True)
-        else:
-            ax.scatter(x, y, z, c=z, cmap="viridis")
-    except Exception:
-        ax.scatter(x, y, z, c=z, cmap="viridis")
-    ax.set_xlabel("x, um", labelpad=-2)
-    ax.set_ylabel("y, um", labelpad=-2)
-    ax.set_zlabel("z, um", labelpad=-2)
-    ax.tick_params(labelsize=6, pad=0)
-    from matplotlib.ticker import MaxNLocator
-
-    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-        axis.set_major_locator(MaxNLocator(4))
-    ax.set_title("relief (Stacked scan)")
-    ax2 = fig.add_subplot(1, 2, 2)
-    sc = ax2.scatter(x, y, c=z, cmap="viridis", s=14)
-    ax2.set_aspect("equal", adjustable="datalim")
-    ax2.set_xlabel("x, um")
-    ax2.set_ylabel("y, um")
-    fig.colorbar(sc, ax=ax2, label="z, um", shrink=0.8)
-    ax2.set_title(f"z from {z.min():.1f} to {z.max():.1f} um")
-    fig.tight_layout()
-    p = os.path.join(FIG, f"surface_{n}.png")
-    fig.savefig(p, dpi=150)
-    plt.close(fig)
     return p
 
 
@@ -378,10 +336,6 @@ for kind, t, x in story:
     p = thumb(e, n)
     if p:
         blocks.append(("img", (p, f"map {n}: {s.get('name')}")))
-    p = surface(e, n)
-    if p:
-        st = e.get("stacked") or {}
-        blocks.append(("img", (p, f"relief {n}" + (f": {st.get('layers')} layers {st.get('step_um')} um apart" if st else ""))))
     ob = objects_of(e)
     if ob:
         big = sorted(ob, key=lambda o: -max(o["w"], o["h"]))[:8]
@@ -389,6 +343,41 @@ for kind, t, x in story:
             [f"{o['w']:.0f} x {o['h']:.0f}", o["sq"], f"{o['x']:.0f}, {o['y']:.0f}", "yes" if o["whole"] else "cut"] for o in big]
         blocks.append(("p", f"{len(ob)} objects on this map; the largest:"))
         blocks.append(("table", rowsx))
+
+# --- Raman spectra of the sample (counts over the dark against the Raman shift)
+spectra = smp.get("spectra", [])
+if spectra:
+    blocks.append(("h2", "Raman spectra"))
+    rowsr = [["name", "when", "square (X, Y)", "x, y (stage um)", "laser, integration", "strongest line"]]
+    for sp in spectra:
+        pk = sp.get("peak")
+        rowsr.append([sp["name"], sp.get("when", ""), square(*sp["at_um"]), f"{sp['at_um'][0]:.1f}, {sp['at_um'][1]:.1f}",
+                      f"{sp.get('laser_mw')} mW, {sp.get('integration_ms')} ms x {sp.get('average')}",
+                      f"{pk[0]:.1f} ({pk[1]:.0f})" if pk else ""])
+    blocks.append(("table", rowsr))
+    for sp in spectra[:40]:
+        rr = rows(os.path.join(PROJ, sp["dir"], "spectrum.csv"))
+        if not rr:
+            continue
+        try:
+            x = [float(r["raman_shift_cm-1"]) if r["raman_shift_cm-1"] else float(r["pixel"]) for r in rr]
+            y = [float(r["dark_subtracted"]) for r in rr]
+        except Exception:
+            continue
+        fig, ax = plt.subplots(figsize=(6.2, 2.0))
+        ax.plot(x, y, color=GREEN, lw=0.8)
+        if min(x) < 520 < max(x):
+            ax.axvline(520, color=GREY, lw=0.6, ls="--")
+        ax.set_xlabel("Raman shift, 1/cm" if rr[0]["raman_shift_cm-1"] else "pixel")
+        ax.set_ylabel("counts")
+        fig.tight_layout()
+        p = os.path.join(FIG, f"raman_{sp['id']}.png")
+        fig.savefig(p, dpi=150)
+        plt.close(fig)
+        cap = f"{sp['name']}: {sp.get('objective', '')}, {sp.get('laser_mw')} mW"
+        if sp.get("comment", "").strip():
+            cap += f" - {sp['comment'].strip()}"
+        blocks.append(("img", (p, cap)))
 
 if figs:
     blocks.append(("h2", "Summary"))

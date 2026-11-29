@@ -22,6 +22,7 @@ pub enum Act {
     LaserOff,
     Focus,
     Snap,
+    Raman,
     Follow,
     Fit,
     Explore,
@@ -31,9 +32,9 @@ pub enum Act {
     Done,
 }
 
-pub const ALL: [Act; 21] = [
+pub const ALL: [Act; 22] = [
     Act::Left, Act::Right, Act::Up, Act::Down, Act::ZUp, Act::ZDown, Act::ZUp2, Act::ZDown2, Act::Stop, Act::Light, Act::LaserOn,
-    Act::LaserOff, Act::Focus, Act::Snap, Act::Follow, Act::Fit, Act::Explore, Act::Select, Act::Lattice, Act::Cancel, Act::Done,
+    Act::LaserOff, Act::Focus, Act::Snap, Act::Raman, Act::Follow, Act::Fit, Act::Explore, Act::Select, Act::Lattice, Act::Cancel, Act::Done,
 ];
 
 impl Act {
@@ -53,6 +54,7 @@ impl Act {
             Act::LaserOff => "laser_off",
             Act::Focus => "focus",
             Act::Snap => "snap",
+            Act::Raman => "raman",
             Act::Follow => "follow",
             Act::Fit => "fit",
             Act::Explore => "explore",
@@ -79,6 +81,7 @@ impl Act {
             Act::LaserOff => "Laser off",
             Act::Focus => "Find focus here",
             Act::Snap => "Snap a frame",
+            Act::Raman => "Raman spectrum here (with a frame)",
             Act::Follow => "Follow the stage",
             Act::Fit => "Show the whole sample",
             Act::Explore => "Tool: Explore",
@@ -111,6 +114,7 @@ impl Act {
             Act::LaserOff => k(Key::F3),
             Act::Focus => None,
             Act::Snap => None,
+            Act::Raman => None,
             Act::Follow => k(Key::F),
             Act::Fit => k(Key::Home),
             Act::Explore => k(Key::E),

@@ -112,6 +112,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         };
         painter.text(p + egui::vec2(9.0, -9.0), Align2::LEFT_BOTTOM, t, FontId::monospace(12.0), col);
     }
+    // the Raman spectra of this sample, and where the laser spot is now
+    for sp in &sample.spectra {
+        let at = view.to_screen(sp.at_um);
+        let sel = app.raman_sel == Some(sp.id);
+        let col = if sel { Color32::from_rgb(255, 120, 255) } else { Color32::from_rgb(220, 80, 220) };
+        painter.circle_filled(at, if sel { 5.0 } else { 3.5 }, col);
+        painter.text(at + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, &sp.name, FontId::proportional(12.0), col);
+    }
+    if let Some(p) = stage.filter(|_| app.raman_open || app.link.lamps().1 > 0) {
+        let at = view.to_screen([p[0] + app.proj.raman.spot_um[0], p[1] + app.proj.raman.spot_um[1]]);
+        let r = (view.to_screen([p[0] + 1.0, p[1]]) - view.to_screen([p[0], p[1]])).length().max(5.0); // the spot, about 2 um across
+        let red = Color32::from_rgb(255, 60, 60);
+        painter.circle_stroke(at, r, Stroke::new(1.5, red));
+        painter.line_segment([at - egui::vec2(r + 6.0, 0.0), at - egui::vec2(r + 1.0, 0.0)], Stroke::new(1.0, red));
+        painter.line_segment([at + egui::vec2(r + 1.0, 0.0), at + egui::vec2(r + 6.0, 0.0)], Stroke::new(1.0, red));
+        painter.line_segment([at - egui::vec2(0.0, r + 6.0), at - egui::vec2(0.0, r + 1.0)], Stroke::new(1.0, red));
+        painter.line_segment([at + egui::vec2(0.0, r + 1.0), at + egui::vec2(0.0, r + 6.0)], Stroke::new(1.0, red));
+    }
     if let Some(p) = stage {
         let s = view.to_screen([p[0], p[1]]);
         let c = Color32::from_rgba_unmultiplied(255, 255, 255, 140);
@@ -295,6 +313,9 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     }
     if app.keys.pressed(ui, Act::Snap) {
         app.link.send(json!({"cmd": "snap"}));
+    }
+    if app.keys.pressed(ui, Act::Raman) {
+        app.raman_measure();
     }
 }
 

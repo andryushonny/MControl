@@ -99,6 +99,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 |---|---|
 | Explore `E` / Select `S` / Lattice `L` | the tool for clicks on the map |
 | Snap | one frame into the preview |
+| Raman | a Raman spectrum where the red ring (the laser spot) is, with a frame of the place; right click: the Raman window (below) |
 | Stop `Space` | stops the stage and the scan, pauses the queue |
 | Light, Laser | on / off (the laser only with `mc-server --allow-laser`) |
 | Focus | autofocus here |
@@ -125,12 +126,29 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Quality rounds | 3 | quality scans in rounds, the best kept (quick: always 1) |
 | Autofocus while scanning, window | on, ±50 µm | how far from where the scan started focus may go |
 | Autofocus: Fast / **Precise** | Precise | *Fast*: only clearly blurred frames are refocused (climbing in z). *Precise*: also every few frames and at any small drop: 5 frames half a depth of field apart, the peak fitted (to about a tenth of the depth of field), approached from below. Sharpness is Tenengrad on the full-resolution green, over the most detailed quarter of the frame |
-| Stacked quality scans: layers, step | off; 5 layers, 3 µm | The whole area is scanned once at each height (z the same through a pass, autofocus off), from the lowest up around the start z. Then each place's layers are lined up, merged (every 2×2 cell from the layer where it is sharpest, so the whole relief is in focus) and the relief measured per 32 px block (Gaussian peak of the sharpness over z) into `relief.csv`. The lab journal draws the 3D surface and heat map only from Stacked scans. **Very slow**: a quality scan takes about layers× as long |
 | Settle before a frame, Backlash approach | 30 ms, 20 µm | still and backlash-free frames |
 | Flat field strength | 1 | how much of the vignetting is divided out |
 | Export overlap | 20 µm | each exported square reaches this far past its crosses: every cross whole in every picture |
 | Export transparency | 70 % | the selections' layers in the DXF (AutoCAD's layer transparency) |
 | MStitch | installed by itself | *Install / update*; *MStitch command* only to use a Python of your own |
+
+## Raman spectra
+
+The ATR8300's own spectrometer, driven the way the Optosky software drives it (same commands, same Raman-shift calibration, so the numbers match its program). *Raman* in the top bar takes one spectrum where the **red ring** on the map is: the laser spot.
+
+1. **Find the spot once per objective**: Raman window → *Find spot* (on bare substrate, in focus): lamp off, laser at 1–2 mW, one frame; the brightest blob is the spot, its offset from the frame centre is kept. You can also type it.
+2. **Bring the flake into the ring** (the Al crosses next to it do not matter: only what is in the ring counts) and press *Raman* (or its key, set in *Keys*).
+3. What happens: a frame of the place (as it is lit), then the lamp off, a **dark** spectrum (laser off), the laser on at the set power, *integration × average*, the laser off, the lamp back. The difference is the spectrum.
+4. It is kept in the project, `raman/<sample>/R001_<time>/`: `frame.png`, `spectrum.csv` (pixel, Raman shift 1/cm, raw, dark, dark subtracted: the Optosky software's columns), `spectrum.json` (where, when, settings, calibration, where the spot is in the frame). On the map each spectrum is a magenta dot with its name; the Raman window lists them, draws the one picked (the silicon line at 520 1/cm marked), *Go there*, a note into the lab journal.
+
+**Power.** BiSbTeSe and other thin dark flakes absorb strongly and burn: start at 1–5 mW, a short integration, and check that a second spectrum on the same place matches the first. The server needs `--allow-laser`; if the controller does not report its laser limit, `--laser-max` (100 mW by default) is the limit.
+
+| Setting (Raman window) | Default | What |
+|---|---|---|
+| Laser | 5 mW | on the sample |
+| Integration × average | 1000 ms × 1 | one spectrum: integration × average (× 2 with the dark), at most 100 s |
+| Dark first | on | a spectrum with the laser off, subtracted |
+| Laser spot | 0, 0 µm | from the frame centre; *Find spot* measures it |
 
 ## The queue, notes and the lab journal
 
@@ -140,8 +158,9 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 
 **Lab journal**: with every export, `journal/journal.pdf` and `journal.md` next to the drawing (Settings → *Lab journal*, on by default; switch it off if you do not want it). Written by itself from what was done, in historical order:
 1. the sample: crosses, lattice, objectives and their calibration, your notes;
-2. every scan in the order it was made: selection, objective, size, frames and time, stitching time, quality numbers, the stitched map, the **3D surface** of the sample from the autofocus (z of every frame), the objects found on the map with their size and the square of the drawing they lie in (so you can find "the 120 µm flake" again), your notes on that selection; and between them the lattice, alignment and exports;
-3. summary charts: object sizes, a timeline of scans and stitching, where the time went.
+2. every scan in the order it was made: selection, objective, size, frames and time, stitching time, quality numbers, the stitched map, the objects found on the map with their size and the square of the drawing they lie in (so you can find "the 120 µm flake" again), your notes on that selection; and between them the lattice, alignment and exports;
+3. the Raman spectra: where (square of the drawing, stage), settings, the strongest line, each spectrum drawn, your notes;
+4. summary charts: object sizes, a timeline of scans and stitching, where the time went.
 
 Markdown is the source (plain text, opens anywhere, easy to edit or paste into a lab notebook); the PDF is set from it with the figures. The history comes from `activity.jsonl` in the project folder: one line per action (selection drawn, scan queued / started / done with its times, crosses signed, align, export, calibrations, pauses, notes) and the time spent in each tool, for statistics on how to make the work faster.
 
@@ -273,6 +292,7 @@ Viewer().watch()          # prints every operator action, like the server log
 | `m.laser.mw`, `m.laser.off()` | needs `mc-server --allow-laser` |
 | `m.cooler` | `on(bool)`, `temperature` |
 | `m.snap(...)` | `x/y/z` absolute or `dx/dy/dz` relative, `settle_ms`; returns a `Frame` |
+| `m.spectrum(laser_mw, integration_ms=1000, average=1, dark=True)` | Raman spectrum here: `counts`, `dark`, `shift` (1/cm per pixel), `calibration`, `pos_um`; needs `--allow-laser` |
 | `m.live(seconds=, count=, fps=)` | live frames while you loop: `for f in m.live(seconds=5): ...` |
 | `m.latest()`, `m.fetch(seq)` | the newest frame; a re-fetch from the server ring |
 | `m.goto(x, y, z)`, `m.move(dx, dy, dz)`, `m.sleep(s)`, `m.snap()` | the everyday commands, one per line, each in its turn |
@@ -356,6 +376,8 @@ Each error is an `McError` with a `code`; the server log shows the same codes. G
 | E307 | controller | Serial port error | Replug the USB; check the port in Device Manager |
 | E308 | controller | Laser not allowed (start mc-server with --allow-laser) | Start the server with --allow-laser |
 | E309 | controller | Laser power above the maximum | Ask for no more than the maximum the controller reports |
+| E310 | controller | Spectrum settings out of range | Integration 1..60000 ms, average 1..100 |
+| E311 | controller | The spectrometer gave no data | Repeat; check the controller USB; close the Optosky software |
 | E500 | camera | Camera not available | Wait a few seconds after start; see the CAM lines in the server log |
 | E501 | camera | No camera found | Plug the camera into USB 3; check it in MindVision's demo program |
 | E502 | camera | MindVision camera SDK not found: install it from mindvision.com.cn (Downloads -> SDK) | Install the MindVision SDK, or give --sdk DIR |

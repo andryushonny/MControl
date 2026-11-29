@@ -11,6 +11,7 @@ mod frames;
 mod guard;
 mod mindvision;
 mod net;
+mod spectro;
 mod stage;
 mod web;
 
@@ -47,7 +48,8 @@ NETWORK (local network only unless told otherwise)
 OTHER
   --sdk DIR         folder of MVCAMSDK_X64.dll (default: the MindVision install folder)
   --no-camera       stage only
-  --allow-laser     allow switching the laser on (off by default)
+  --allow-laser     allow switching the laser on (off by default; always allowed with --sim)
+  --laser-max N     laser limit in mW when the controller does not report one (default 100)
   --speed UM_S      real stage speed, um/s (default 3000)
   --ring N          frames kept for re-fetch (default 20)
   --dead-ms N       operator silent this long: stop stage, laser off (default 3000)
@@ -173,7 +175,10 @@ fn main() {
 
     // ---- controller
     let mut cfg = stage::StageCfg::default();
-    cfg.allow_laser = has("--allow-laser");
+    cfg.allow_laser = has("--allow-laser") || sim;
+    if let Some(m) = arg("--laser-max").and_then(|v| v.parse().ok()) {
+        cfg.laser_max_mw = m;
+    }
     if let Some(s) = arg("--speed").and_then(|v| v.parse().ok()) {
         cfg.speed_um_s = s;
     }

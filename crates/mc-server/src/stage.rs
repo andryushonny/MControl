@@ -24,6 +24,8 @@ pub struct StageCfg {
     pub z_max_move_um: f64,
     pub reverse: [bool; 3],
     pub allow_laser: bool,
+    /// the laser limit when the controller does not report one (the Optosky software falls back to its config)
+    pub laser_max_mw: u32,
     pub chunk_steps: i64,
     pub state_file: std::path::PathBuf,
 }
@@ -39,6 +41,7 @@ impl Default for StageCfg {
             z_max_move_um: 2_000.0,
             reverse: [false; 3],
             allow_laser: false,
+            laser_max_mw: 100,
             chunk_steps: 180,
             state_file: "mc-server-state.json".into(),
         }
@@ -63,6 +66,7 @@ pub struct Shared {
     pub light: u32,
     pub laser: u32,
     pub laser_max: u32,
+    pub calib: Option<crate::spectro::Calibration>,
     pub motors: bool,
     pub cooling: bool,
     pub ident: Value,
@@ -153,6 +157,7 @@ impl Stage {
             light: 0,
             laser: 0,
             laser_max: 0,
+            calib: None,
             motors: false,
             cooling: false,
             ident: Value::Null,
@@ -242,9 +247,15 @@ impl Worker {
         let sn = sn.ok_or_else(|| McError::new("E301", "the controller does not answer: close the Optosky software, replug the controller USB"))?;
         let pn = self.ctl.cmd(C::GET_PN, &[], 5000)?;
         let ml = self.ctl.cmd(C::GET_MAX_LASER, &[], 5000)?;
-        let _ = self.ctl.cmd(C::GET_CALIB, &[9], 5000);
+        let calib = self.ctl.cmd(C::GET_CALIB, &[9], 5000).ok().and_then(|d| crate::spectro::Calibration::parse(&d));
+        match &calib {
+            Some(c) => info!("RAMAN", "Spectrometer calibration: {} peaks of {} at pixels {:?}", c.pixels.len(), c.reference, c.pixels),
+            None => warn!("RAMAN", "No wavenumber calibration from the controller: spectra come in pixels only"),
+        }
         let ty = self.ctl.cmd(C::GET_TYPE, &[], 5000)?;
-        let laser_max = if ml.len() >= 2 { u16::from_be_bytes([ml[ml.len() - 2], ml[ml.len() - 1]]) as u32 } else { 0 };
+        // FF first: no value stored (the Optosky software then uses its own setting): our --laser-max
+        let reported = if ml.len() >= 2 && ml[0] != 0xFF { u16::from_be_bytes([ml[ml.len() - 2], ml[ml.len() - 1]]) as u32 } else { 0 };
+        let laser_max = if (1..=2000).contains(&reported) { reported } else { self.cfg.laser_max_mw };
         let kind = ty.iter().find_map(|b| match b {
             0 => Some("AutoFocus"),
             1 => Some("Basic"),
@@ -256,7 +267,8 @@ impl Worker {
         let cooled = self.ctl.cmd(C::SET_TEC, &C::tec_data(C::COOL_C), 1000).is_ok();
         let mut sh = self.shared.lock().unwrap();
         sh.ident = ident;
-        sh.laser_max = if laser_max <= 2000 { laser_max } else { 0 };
+        sh.laser_max = laser_max;
+        sh.calib = calib;
         sh.cooling = cooled;
         Ok(())
     }
@@ -539,6 +551,74 @@ impl Worker {
         drop(s);
         self.persist(false);
         info!("STAGE", "Safe state ({why}): laser, motors and light off");
+    }
+
+    /// A Raman spectrum, as the Optosky software takes it: the lamp off, the dark first if asked (laser off),
+    /// then the laser at `mw` and `avg` exposures of `int_ms` read out and averaged; the laser off and the lamp
+    /// back whatever happens. Stop ends it between reads.
+    pub fn spectrum(&mut self, mw: u32, int_ms: u32, avg: u32, dark: bool, gen: u64) -> McResult<Value> {
+        if !(1..=60_000).contains(&int_ms) || !(1..=100).contains(&avg) {
+            return Err(McError::new("E310", format!("integration {int_ms} ms (1..60000), average {avg} (1..100)")));
+        }
+        let lamp = self.shared.lock().unwrap().light;
+        let r = (|| -> McResult<Value> {
+            if lamp > 0 {
+                self.light(0)?;
+            }
+            self.ctl.cmd(C::SET_INTEGRATION, &(int_ms as u16).to_be_bytes(), 1000)?;
+            let dark_counts = if dark { Some(self.expose(C::START_DARK, &[], int_ms, avg, gen)?) } else { None };
+            self.laser(mw)?;
+            let counts = self.expose(C::START_ACQUIRE, &[1, 1], int_ms, avg, gen)?;
+            let shift = self.shared.lock().unwrap().calib.as_ref().map(|c| c.shifts_of(counts.len()));
+            let calib = self.shared.lock().unwrap().calib.as_ref().map(|c| c.json());
+            let p = self.shared.lock().unwrap().pos_um();
+            Ok(json!({"counts": counts, "dark": dark_counts, "shift": shift, "calibration": calib,
+                      "integration_ms": int_ms, "average": avg, "laser_mw": mw,
+                      "pos_um": [round3(p[0]), round3(p[1]), round3(p[2])], "t_ns": now_ns()}))
+        })();
+        if self.shared.lock().unwrap().laser > 0 {
+            if let Err(e) = self.laser(0) {
+                error!("RAMAN", "Laser off after the spectrum failed: {e}");
+            }
+        }
+        if lamp > 0 {
+            let _ = self.light(lamp);
+        }
+        r
+    }
+
+    /// `avg` exposures started by `start`, each read out after `int_ms`; the mean counts.
+    fn expose(&mut self, start: u8, data: &[u8], int_ms: u32, avg: u32, gen: u64) -> McResult<Vec<f64>> {
+        let mut sum = vec![0.0; crate::spectro::PIXELS];
+        for _ in 0..avg {
+            self.ctl.cmd(start, data, 1000)?;
+            let end = now_ns() + int_ms as u64 * 1_000_000;
+            while now_ns() < end {
+                self.tick.store(now_ns(), Ordering::Relaxed);
+                if self.stop_gen.load(Ordering::SeqCst) != gen {
+                    return Err(McError::new("E116", "spectrum stopped"));
+                }
+                std::thread::sleep(Duration::from_millis(20).min(Duration::from_nanos(end.saturating_sub(now_ns()))));
+            }
+            let mut got = None;
+            for _ in 0..4 {
+                match self.ctl.cmd(C::READ_CCD, &[0], 3000) {
+                    Ok(d) => {
+                        got = crate::spectro::counts(&d);
+                        if got.is_some() {
+                            break;
+                        }
+                    }
+                    Err(e) => warn!("RAMAN", "CCD readout: {e}, again"),
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let c = got.ok_or_else(|| McError::new("E311", "the CCD gave no data"))?;
+            for (s, v) in sum.iter_mut().zip(c) {
+                *s += v;
+            }
+        }
+        Ok(sum.into_iter().map(|s| (s / avg as f64 * 100.0).round() / 100.0).collect())
     }
 
     pub fn laser_off_now(&mut self) {

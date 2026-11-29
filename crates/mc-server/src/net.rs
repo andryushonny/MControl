@@ -774,6 +774,12 @@ impl Server {
                 let mw = v["mw"].as_u64().unwrap_or(0) as u32;
                 self.stage.call(move |w| w.laser(mw))
             }
+            "spectrum" => {
+                let n = |k: &str, d: f64| v[k].as_f64().unwrap_or(d).round().max(0.0) as u32;
+                let (mw, int_ms, avg) = (n("laser_mw", 0.0), n("integration_ms", 1000.0), n("average", 1.0));
+                let dark = v["dark"].as_bool().unwrap_or(true);
+                self.stage.call(move |w| w.spectrum(mw, int_ms, avg, dark, gen))
+            }
             "motors" => {
                 let on = v["on"].as_bool().unwrap_or(false);
                 self.stage.call(move |w| w.motors(on))
@@ -960,20 +966,27 @@ impl Server {
             }
             Ok(r) => {
                 let xyz = |a: &Value| a.as_array().map(|p| p.iter().map(|x| format!("{:.1}", x.as_f64().unwrap_or(0.0))).collect::<Vec<_>>().join(", "));
-                let out = if let Some(p) = r.get("pos_um").and_then(xyz) {
+                let out = if let Some(c) = r.get("counts").and_then(|c| c.as_array()) {
+                    let max = c.iter().filter_map(|x| x.as_f64()).fold(0.0, f64::max);
+                    format!("spectrum {} px, max {max:.0} at ({})", c.len(), r.get("pos_um").and_then(xyz).unwrap_or_default())
+                } else if let Some(p) = r.get("pos_um").and_then(xyz) {
                     format!("at ({p})")
                 } else if let Some(seq) = r.get("seq") {
                     format!("frame {seq} at ({})", xyz(&r["meta"]["xyz_um"]).unwrap_or_default())
                 } else {
                     String::new()
                 };
-                let level = if cmd == "laser" && v["mw"].as_f64().unwrap_or(0.0) > 0.0 { Level::Warn } else { Level::Info }; // laser on stands out
+                let level = if (cmd == "laser" && v["mw"].as_f64().unwrap_or(0.0) > 0.0) || cmd == "spectrum" { Level::Warn } else { Level::Info }; // laser on stands out
                 let line = [format!("{} {title} {shown}", paint(DIM, &tag_n)), if out.is_empty() { out.clone() } else { paint(BOLD, &out) }, by];
                 crate::log::log(level, cmd_tag(cmd), &line.iter().filter(|p| !p.trim().is_empty()).cloned().collect::<Vec<_>>().join("  "));
                 let mut result = r.clone();
                 if let Some(o) = result.as_object_mut() {
                     o.remove("id");
                     o.remove("ok");
+                    // a spectrum is for whoever asked: the log and the others get its summary only
+                    for k in ["counts", "dark", "shift", "calibration"] {
+                        o.remove(k);
+                    }
                 }
                 ev["state"] = json!("done");
                 ev["result"] = result;
@@ -1074,7 +1087,13 @@ fn cmd_args(v: &Value) -> String {
 }
 
 fn cmd_tag(cmd: &str) -> &'static str {
-    if matches!(cmd, "exposure" | "gain" | "auto_exposure" | "white_balance") { "CAM" } else { "STAGE" }
+    if matches!(cmd, "exposure" | "gain" | "auto_exposure" | "white_balance") {
+        "CAM"
+    } else if cmd == "spectrum" {
+        "RAMAN"
+    } else {
+        "STAGE"
+    }
 }
 
 fn cmd_args_json(v: &Value) -> Value {

@@ -22,8 +22,12 @@ pub const MOTOR_X: u8 = 0x2E;
 pub const MOTOR_Y: u8 = 0x2F;
 pub const GET_CALIB: u8 = 0x31;
 pub const GET_MAX_LASER: u8 = 0x66;
+pub const SET_INTEGRATION: u8 = 0x14;
+pub const START_ACQUIRE: u8 = 0x16;
+pub const READ_CCD: u8 = 0x17;
+pub const START_DARK: u8 = 0x23;
 
-pub const ALLOWED: &[u8] = &[GET_PN, GET_SN, SET_TEC, GET_TEC, LASER, TURN_MOTOR, GET_TYPE, MOTOR_Z, LIGHT, MOTOR_X, MOTOR_Y, GET_CALIB, GET_MAX_LASER];
+pub const ALLOWED: &[u8] = &[GET_PN, GET_SN, SET_TEC, GET_TEC, LASER, TURN_MOTOR, GET_TYPE, MOTOR_Z, LIGHT, MOTOR_X, MOTOR_Y, GET_CALIB, GET_MAX_LASER, SET_INTEGRATION, START_ACQUIRE, READ_CCD, START_DARK];
 
 pub const MOTOR_OK: u8 = 0;
 pub const MOTOR_LIMIT_PLUS: u8 = 1;
@@ -50,6 +54,10 @@ pub fn name(cmd: u8) -> &'static str {
         MOTOR_Y => "MOTOR_Y",
         GET_CALIB => "GET_CALIB",
         GET_MAX_LASER => "GET_MAX_LASER",
+        SET_INTEGRATION => "SET_INTEGRATION_TIME",
+        START_ACQUIRE => "START_ACQUIRE",
+        READ_CCD => "READ_OUT_CCD_DATA",
+        START_DARK => "START_ACQUIRE_DARK",
         _ => "?",
     }
 }
@@ -73,7 +81,16 @@ pub fn pack(cmd: u8, data: &[u8]) -> Vec<u8> {
 
 enum Port {
     Serial(Box<dyn serialport::SerialPort>),
-    Sim,
+    Sim(Sim),
+}
+
+/// What the simulated controller remembers: enough for a plausible spectrum.
+#[derive(Default)]
+struct Sim {
+    laser_mw: u32,
+    int_ms: u32,
+    dark: bool,
+    n: u64,
 }
 
 pub struct Controller {
@@ -87,7 +104,7 @@ impl Controller {
     /// Open the port like the .NET SerialPort of the Optosky software: 115200 8N1, DTR and RTS off.
     pub fn open(port: &str) -> McResult<Self> {
         if port == "sim" {
-            return Ok(Controller { port: Port::Sim, name: "sim".into(), last_ns: 0, min_gap_ns: 0 });
+            return Ok(Controller { port: Port::Sim(Sim::default()), name: "sim".into(), last_ns: 0, min_gap_ns: 0 });
         }
         let mut p = serialport::new(port, 115_200)
             .timeout(Duration::from_millis(20))
@@ -100,7 +117,7 @@ impl Controller {
     }
 
     pub fn is_sim(&self) -> bool {
-        matches!(self.port, Port::Sim)
+        matches!(self.port, Port::Sim(_))
     }
 
     /// One command and its reply (data without the echo). At least 60 ms between commands, as the controller needs.
@@ -113,7 +130,7 @@ impl Controller {
             std::thread::sleep(Duration::from_nanos(wait));
         }
         let r = match &mut self.port {
-            Port::Sim => Ok(sim_reply(cmd, data)),
+            Port::Sim(sim) => Ok(sim.reply(cmd, data)),
             Port::Serial(p) => transact(p.as_mut(), cmd, data, timeout_ms),
         };
         self.last_ns = now_ns();
@@ -178,14 +195,33 @@ fn read_exact(p: &mut dyn serialport::SerialPort, n: usize, deadline: u64) -> Mc
     Ok(buf)
 }
 
-fn sim_reply(cmd: u8, _data: &[u8]) -> Vec<u8> {
-    match cmd {
-        GET_SN => b"SIM-0001".to_vec(),
-        GET_PN => b"ATR8300-SIM".to_vec(),
-        GET_MAX_LASER => vec![0x00, 0x64],
-        GET_TYPE => vec![2],
-        GET_CALIB => vec![0; 16],
-        _ => vec![0],
+impl Sim {
+    fn reply(&mut self, cmd: u8, data: &[u8]) -> Vec<u8> {
+        let u16_of = |d: &[u8]| if d.len() >= 2 { u16::from_be_bytes([d[0], d[1]]) as u32 } else { 0 };
+        match cmd {
+            GET_SN => b"SIM-0001".to_vec(),
+            GET_PN => b"ATR8300-SIM".to_vec(),
+            GET_MAX_LASER => vec![0x00, 0x64],
+            GET_TYPE => vec![2],
+            GET_CALIB => crate::spectro::sim_calibration(),
+            LASER => {
+                self.laser_mw = u16_of(data);
+                vec![0]
+            }
+            SET_INTEGRATION => {
+                self.int_ms = u16_of(data);
+                vec![0]
+            }
+            START_ACQUIRE | START_DARK => {
+                self.dark = cmd == START_DARK;
+                vec![0]
+            }
+            READ_CCD => {
+                self.n += 1;
+                crate::spectro::sim_counts(self.laser_mw, self.int_ms, self.dark, self.n)
+            }
+            _ => vec![0],
+        }
     }
 }
 

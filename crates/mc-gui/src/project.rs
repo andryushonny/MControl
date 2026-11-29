@@ -125,6 +125,9 @@ pub struct Sample {
     /// sample), found by comparing the map with the drawing (its numbers are not symmetric); None: not known
     #[serde(default)]
     pub hand: Option<f64>,
+    /// Raman spectra taken on this sample
+    #[serde(default)]
+    pub spectra: Vec<crate::raman::Spectrum>,
 }
 
 impl Sample {
@@ -164,7 +167,7 @@ impl Sample {
     }
 
     pub fn new(name: &str) -> Sample {
-        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new() }
+        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), spectra: vec![] }
     }
 
     /// The box around all selections.
@@ -238,16 +241,9 @@ pub struct ScanSettings {
     /// blurred: less sharp than this part of the last sharp frames
     #[serde(default = "focus_drop")]
     pub focus_drop: f64,
-    /// how focus is found: Fast, Precise, Stacked
+    /// how focus is found: Fast, Precise
     #[serde(default)]
     pub focus_mode: crate::focus::Mode,
-    /// quality scans Stacked: the area at `stack_layers` heights `stack_step_um` apart, merged; autofocus off
-    #[serde(default)]
-    pub stack_on: bool,
-    #[serde(default = "stack_layers")]
-    pub stack_layers: usize,
-    #[serde(default = "stack_step")]
-    pub stack_step_um: f64,
     /// a lab journal (PDF + Markdown) with every export
     #[serde(default = "yes")]
     pub journal: bool,
@@ -275,7 +271,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, stack_on: false, stack_layers: 5, stack_step_um: 3.0, focus_max_um: 100.0, z_step_um: 5.0 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0 }
     }
 }
 
@@ -305,6 +301,9 @@ pub struct Project {
     pub light_level: u32,
     #[serde(default)]
     pub laser_mw: u32,
+    /// how Raman spectra are taken (Raman window)
+    #[serde(default)]
+    pub raman: crate::raman::Settings,
     /// notes on the project (Markdown), into the lab journal
     #[serde(default)]
     pub comment: String,
@@ -354,6 +353,7 @@ impl Project {
             wb: no_balance(),
             light_level: light_on(),
             laser_mw: 0,
+            raman: Default::default(),
             comment: String::new(),
             queue: vec![],
             queue_paused: false,
@@ -483,12 +483,6 @@ fn zscale_dz() -> f64 {
 
 fn export_transparency() -> u8 {
     70
-}
-fn stack_layers() -> usize {
-    5
-}
-fn stack_step() -> f64 {
-    3.0
 }
 fn export_pad() -> f64 {
     20.0

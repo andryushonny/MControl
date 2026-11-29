@@ -1,7 +1,7 @@
 //! Focus during scans. Every frame gets a sharpness: Tenengrad, the squared Sobel gradient of the
 //! full-resolution green plane above the noise, averaged over the quarter of the frame with most detail
 //! (crosses, numbers, flake edges), over the squared mean brightness (light and exposure do not change it).
-//! Two ways to focus (Settings, with Autofocus on; off while quality scans are Stacked, see scan.rs):
+//! Two ways to focus (Settings, with Autofocus on):
 //!  * Fast: only a frame clearly less sharp than the last sharp ones is looked for, by climbing in z
 //!    (+-1, 2, 4, 8, 16 depths of field, then halving the step); the peak from a parabola through the best
 //!    three.
@@ -63,7 +63,7 @@ pub fn dof_um(objective: &str) -> f64 {
 
 /// The green plane at full resolution (Bayer: the green pixels as they are, the others the mean of their 4
 /// green neighbours; anything else: as it is).
-pub fn green(s: &Sensor) -> Vec<f32> {
+fn green(s: &Sensor) -> Vec<f32> {
     let (w, h) = (s.w, s.h);
     let bayer = s.fmt.starts_with("bayer");
     // green where x + y is odd for RGGB / BGGR, even for GRBG / GBRG
@@ -154,55 +154,6 @@ fn peak(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<f64> {
     Some(z.clamp(lo, hi))
 }
 
-/// Frames of one place at different z merged: each 2x2 cell from the frame where the green detail round it
-/// (a 17 px box) is largest.
-pub fn stack(frames: &[&Sensor]) -> Sensor {
-    let (w, h) = (frames[0].w, frames[0].h);
-    let r = 8usize;
-    let maps: Vec<Vec<f32>> = frames.iter().map(|f| {
-        let g = green(f);
-        let mut d = vec![0f32; w * h];
-        for y in 1..h - 1 {
-            for x in 1..w - 1 {
-                let i = y * w + x;
-                d[i] = (4.0 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]).abs();
-            }
-        }
-        // box sum through an integral image
-        let mut ii = vec![0f64; (w + 1) * (h + 1)];
-        for y in 0..h {
-            let mut row = 0f64;
-            for x in 0..w {
-                row += d[y * w + x] as f64;
-                ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + row;
-            }
-        }
-        let mut out = vec![0f32; (w / 2) * (h / 2)];
-        for cy in 0..h / 2 {
-            for cx in 0..w / 2 {
-                let (x0, y0) = ((2 * cx).saturating_sub(r), (2 * cy).saturating_sub(r));
-                let (x1, y1) = ((2 * cx + 2 + r).min(w), (2 * cy + 2 + r).min(h));
-                let s = ii[y1 * (w + 1) + x1] - ii[y0 * (w + 1) + x1] - ii[y1 * (w + 1) + x0] + ii[y0 * (w + 1) + x0];
-                out[cy * (w / 2) + cx] = s as f32;
-            }
-        }
-        out
-    }).collect();
-    let mut v = frames[0].v.clone();
-    for cy in 0..h / 2 {
-        for cx in 0..w / 2 {
-            let c = cy * (w / 2) + cx;
-            let k = (0..frames.len()).max_by(|&a, &b| maps[a][c].partial_cmp(&maps[b][c]).unwrap()).unwrap_or(0);
-            if k != 0 {
-                for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                    let i = (2 * cy + dy) * w + 2 * cx + dx;
-                    v[i] = frames[k].v[i];
-                }
-            }
-        }
-    }
-    Sensor { w, h, bits: frames[0].bits, fmt: frames[0].fmt.clone(), v }
-}
 
 #[allow(dead_code)]
 fn sharpness_laplacian(s: &Sensor) -> f64 {
@@ -353,7 +304,7 @@ impl Focus {
             r.sort_by(|a, b| a.partial_cmp(b).unwrap());
             r.get(r.len() / 2).copied()
         };
-        // Fast: only clearly blurred frames; Precise / Stacked: a small drop already, and every 4th frame
+        // Fast: only clearly blurred frames; Precise: a small drop already, and every 4th frame
         let drop = match self.s.mode {
             Mode::Fast => self.s.drop,
             _ => self.s.drop.max(0.9),
@@ -432,7 +383,7 @@ impl Focus {
                     self.since_plain = 0;
                 }
             }
-            // 2. Precise / Stacked: 5 frames half a depth of field apart round the centre, from the top down
+            // 2. Precise: 5 frames half a depth of field apart round the centre, from the top down
             //    (the window moves on if the peak is at its edge)
             if !fast && self.since_plain != 0 {
                 let step = dof / 2.0;
@@ -563,32 +514,6 @@ mod tests {
         let g = |z: f64| (-(z - 1.3f64).powi(2) / 8.0).exp() * 5.0;
         let p = super::peak((-1.0, g(-1.0)), (1.0, g(1.0)), (3.0, g(3.0))).unwrap();
         assert!((p - 1.3).abs() < 1e-9, "{p}");
-    }
-
-    #[test]
-    fn a_stack_takes_each_place_from_its_sharp_frame() {
-        // left half sharp in a, right half sharp in b: the merge is sharper than either
-        let (w, h) = (160, 120);
-        let mk = |sharp_left: bool| {
-            let mut v = vec![0u16; w * h];
-            for y in 0..h {
-                for x in 0..w {
-                    let sharp = (x < w / 2) == sharp_left;
-                    let edge = if ((x / 5) + (y / 5)) % 2 == 0 { 200.0 } else { 50.0 };
-                    v[y * w + x] = if sharp { edge as u16 } else { 125 };
-                }
-            }
-            Sensor { w, h, bits: 8, fmt: "mono8".into(), v }
-        };
-        let (a, b) = (mk(true), mk(false));
-        let m = super::stack(&[&a, &b]);
-        // away from the middle each side comes from the frame sharp there
-        for y in 0..h {
-            for x in (0..w / 2 - 12).chain(w / 2 + 12..w) {
-                let want = if x < w / 2 { a.v[y * w + x] } else { b.v[y * w + x] };
-                assert_eq!(m.v[y * w + x], want, "{x},{y}");
-            }
-        }
     }
 
     #[test]

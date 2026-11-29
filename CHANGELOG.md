@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.35
+- Raman spectra: *Raman* in the top bar (and a key in *Keys*) takes a spectrum where the laser spot is, with a frame of the place. The server drives the ATR8300 spectrometer as the Optosky software does (lamp off, dark, laser on, integration x average, read out, laser off, lamp back) and gives the Raman shift from the controller's own calibration, the same numbers as the Optosky program.
+- Raman window: laser power, integration, average, dark; *Find spot* (the laser spot's place in the frame, shown as a red ring on the map); the sample's spectra listed and drawn (Si 520 marked), *Go there*, notes. Kept in the project as frame.png, spectrum.csv (the Optosky columns) and spectrum.json; magenta dots on the map; into the lab journal.
+- Server: `spectrum` command (Python: `m.spectrum(...)`), `--laser-max` for when the controller does not report its laser limit (it answers FF), `--sim` simulates the spectrometer (a silicon line) and allows the laser.
+- Stacked scanning removed (quality scans and the Stacked autofocus mode); the lab journal no longer draws a surface from the autofocus.
+
 ## 0.6.34
 - Stacked quality scans (Settings, off by default): the whole area once at each of N heights a step apart (around the start z, from the lowest up), then each place's layers lined up and merged so everything is sharp, and the relief measured into relief.csv. Layers and step are set in Settings; a yellow warning says how much longer it takes. Autofocus is off for stacked scans (it stays for quick scans).
 - Stacked is no longer an autofocus mode (Fast / Precise); a saved Stacked reads as Precise.

@@ -23,6 +23,7 @@ mod panels;
 mod picture;
 mod pixels;
 mod project;
+mod raman;
 mod scan;
 mod summary;
 mod watch;
@@ -198,6 +199,12 @@ pub struct App {
     /// a flat field being taken
     pub flat_job: Option<Arc<Mutex<flat::Job>>>,
     pub summary_open: bool,
+    /// the Raman window, a spectrum being taken, the laser spot being looked for, the spectrum shown
+    pub raman_open: bool,
+    pub raman_job: Option<Arc<Mutex<raman::Job>>>,
+    pub spot_job: Option<Arc<Mutex<Option<Result<geom::P2, String>>>>>,
+    pub raman_sel: Option<u32>,
+    pub raman_data: Option<(u32, Result<raman::Data, String>)>,
     /// a change of the sample's crosses waiting for a second choice
     pub design_confirm: Option<String>,
     /// the stitch shown in Summary (its map folder, relative)
@@ -307,6 +314,11 @@ impl App {
             corner_shown: false,
             arrows_move_stage: stored("arrows_move_stage").as_deref() == Some("true"),
             summary_open: false,
+            raman_open: false,
+            raman_job: None,
+            spot_job: None,
+            raman_sel: None,
+            raman_data: None,
             design_confirm: None,
             summary_pick: None,
             settings_open: false,
@@ -938,9 +950,8 @@ impl App {
             step_um: self.proj.step_um,
             mstitch: self.proj.scan.mstitch.clone(),
             wb: self.proj.wb,
-            focus: focus::Settings { on: self.proj.scan.autofocus && !(mode == project::Mode::Quality && self.proj.scan.stack_on), drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective) },
+            focus: focus::Settings { on: self.proj.scan.autofocus, drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective) },
             surface: Some(self.proj.path("surface.csv")),
-            stack: (mode == project::Mode::Quality && self.proj.scan.stack_on).then_some((self.proj.scan.stack_layers.max(2), self.proj.scan.stack_step_um)),
             anchors: self.anchors_for(sel),
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
         }
@@ -1332,8 +1343,6 @@ impl App {
         }
         let objective = self.proj.optics_of(&sel).objective.clone();
         let rounds = if mode == project::Mode::Quality { self.proj.scan.quality_rounds.max(1) } else { 1 };
-        // Stacked: every place taken once per layer (for the time it takes)
-        let n = if mode == project::Mode::Quality && self.proj.scan.stack_on { n * self.proj.scan.stack_layers.max(2) } else { n };
         if rounds == 1 {
             self.queue.push(Task { selection: id, mode, objective, frames: n, round: None });
         } else {
@@ -1421,6 +1430,74 @@ impl App {
         }
         let mw = if max > 0 { self.proj.laser_mw.min(max) } else { self.proj.laser_mw };
         self.link.send(serde_json::json!({"cmd": "laser", "mw": mw}));
+    }
+
+    /// A Raman spectrum where the laser spot is, with a frame of the place (Raman window).
+    pub fn raman_measure(&mut self) {
+        if self.raman_job.is_some() || self.link.stage_pos().is_none() {
+            return;
+        }
+        let s = self.proj.raman.clone();
+        if s.laser_mw == 0 {
+            self.message = "Raman: set the laser power in the Raman window first".into();
+            self.raman_open = true;
+            return;
+        }
+        let id = self.proj.sample().spectra.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+        let name = format!("R{id}");
+        let rel = format!("raman/{}/R{id:03}_{}", export::layer_name(&self.proj.sample().name), now_text().replace([':', ' '], "-"));
+        self.raman_job = Some(raman::start(self.link.clone(), s.clone(), self.proj.optics().clone(), self.proj.wb, self.proj.folder.clone(), rel, id, name));
+        self.raman_open = true;
+        self.message = format!("Raman: taking a spectrum ({:.0} s)...", s.seconds());
+    }
+
+    pub fn find_laser_spot(&mut self) {
+        if self.spot_job.is_some() || self.link.stage_pos().is_none() {
+            return;
+        }
+        let mw = self.proj.raman.laser_mw.clamp(1, 2);
+        self.spot_job = Some(raman::find_spot(self.link.clone(), mw, self.proj.optics().clone()));
+        self.message = "looking for the laser spot...".into();
+    }
+
+    fn poll_raman(&mut self) {
+        let done = self.raman_job.as_ref().and_then(|j| j.lock().unwrap().result.take());
+        if let Some(r) = done {
+            self.raman_job = None;
+            match r {
+                Ok((sp, data)) => {
+                    self.message = match sp.peak {
+                        Some(p) => format!("Raman {}: strongest line at {:.1} ({:.0} counts)", sp.name, p[0], p[1]),
+                        None => format!("Raman {} taken", sp.name),
+                    };
+                    self.act("raman", json!({"spectrum": sp.name, "at_um": sp.at_um, "laser_mw": sp.laser_mw, "integration_ms": sp.integration_ms, "average": sp.average, "peak": sp.peak}));
+                    self.raman_sel = Some(sp.id);
+                    self.raman_data = Some((sp.id, Ok(data)));
+                    self.proj.sample_mut().spectra.push(sp);
+                    self.dirty = true;
+                }
+                Err(e) => self.message = format!("Raman: {e}"),
+            }
+        }
+        let spot = self.spot_job.as_ref().and_then(|j| j.lock().unwrap().take());
+        if let Some(r) = spot {
+            self.spot_job = None;
+            match r {
+                Ok(p) => {
+                    self.proj.raman.spot_um = p;
+                    self.dirty = true;
+                    self.message = format!("laser spot: {:+.1}, {:+.1} um from the frame centre", p[0], p[1]);
+                }
+                Err(e) => self.message = format!("laser spot: {e}"),
+            }
+        }
+        // the spectrum shown, read from its folder when picked
+        if let Some(id) = self.raman_sel {
+            if self.raman_data.as_ref().map(|d| d.0) != Some(id) {
+                let d = self.proj.sample().spectra.iter().find(|x| x.id == id).map(|x| raman::Data::load(&self.proj.path(&x.dir)));
+                self.raman_data = d.map(|d| (id, d));
+            }
+        }
     }
 
     fn watch_objective(&mut self) {
@@ -1705,6 +1782,7 @@ impl eframe::App for App {
                 self.focusing = None;
             }
         }
+        self.poll_raman();
         self.run_queue();
         panels::top(self, ui);
         panels::status(self, ui);
@@ -1719,6 +1797,7 @@ impl eframe::App for App {
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
+        panels::raman_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
         panels::objective_hint(self, ui.ctx());
         // the queue kept with the project; time in each tool
