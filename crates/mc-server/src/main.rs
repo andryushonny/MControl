@@ -48,7 +48,7 @@ NETWORK (local network only unless told otherwise)
 OTHER
   --sdk DIR         folder of MVCAMSDK_X64.dll (default: the MindVision install folder)
   --no-camera       stage only
-  --allow-laser     allow switching the laser on (off by default; always allowed with --sim)
+  --no-laser        never switch the laser on (it is allowed by default; the operator program can also lock it)
   --laser-max N     laser limit in mW when the controller does not report one (default 100)
   --speed UM_S      real stage speed, um/s (default 3000)
   --ring N          frames kept for re-fetch (default 20)
@@ -63,7 +63,7 @@ OTHER
   --no-color        plain log
   --debug           more log lines
   --config FILE     options from a file (default: mc-server.conf next to the exe, if it exists),
-                    one per line: `bind = 192.168.1.10`, `allow-laser = true`; the command line wins
+                    one per line: `bind = 192.168.1.10`, `no-laser = true`; the command line wins
 
 FRAMES (the client chooses: Microscope(codec=...))
   auto: snaps exact (lossless), live frames as good as the link carries: lossless, then JPEG 92 / 85 / 75
@@ -175,7 +175,7 @@ fn main() {
 
     // ---- controller
     let mut cfg = stage::StageCfg::default();
-    cfg.allow_laser = has("--allow-laser") || sim;
+    cfg.allow_laser = !has("--no-laser");
     if let Some(m) = arg("--laser-max").and_then(|v| v.parse().ok()) {
         cfg.laser_max_mw = m;
     }
@@ -349,7 +349,7 @@ fn main() {
     if a.operators_text != a.allow_text {
         row("Operators", a.operators_text.clone(), "Others connect as viewers");
     }
-    row("Laser", if cfg.allow_laser { paint(YELLOW, "Allowed") } else { "Blocked".into() }, if cfg.allow_laser { "" } else { "--allow-laser to allow" });
+    row("Laser", if cfg.allow_laser { paint(YELLOW, "Allowed") } else { "Blocked".into() }, if cfg.allow_laser { "--no-laser to block" } else { "without --no-laser to allow" });
     match web_port {
         Some(p) => row("Web", paint(CYAN, &format!("http://{ip}:{p}")), "Live picture, state and the last commands, for anyone in the lab (one viewer place each)"),
         None => row("Web", "Off".into(), ""),
@@ -410,6 +410,8 @@ fn with_config(mut args: Vec<String>) -> Vec<String> {
         let k = format!("--{}", k.trim_start_matches('-'));
         match v {
             "true" | "yes" | "on" => args.push(k),
+            // the laser is allowed unless said otherwise: an old `allow-laser = false` still blocks it
+            "false" | "no" | "off" if k == "--allow-laser" => args.push("--no-laser".into()),
             "false" | "no" | "off" => {}
             _ => {
                 args.push(k);

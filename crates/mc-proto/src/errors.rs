@@ -37,7 +37,7 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("E305", "controller", "Command not allowed", "Only the known Optosky commands are sent to the controller"),
     ("E306", "controller", "Controller reports a failure", "Check the motors and the cable; power-cycle the controller"),
     ("E307", "controller", "Serial port error", "Replug the USB; check the port in Device Manager"),
-    ("E308", "controller", "Laser not allowed (start mc-server with --allow-laser)", "Start the server with --allow-laser"),
+    ("E308", "controller", "Laser blocked on the server (started with --no-laser)", "Start mc-server without --no-laser"),
     ("E309", "controller", "Laser power above the maximum", "Ask for no more than the maximum the controller reports"),
     ("E310", "controller", "Spectrum settings out of range", "Integration 1..60000 ms, average 1..100"),
     ("E311", "controller", "The spectrometer gave no data", "Repeat; check the controller USB; close the Optosky software"),

@@ -101,7 +101,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Snap | one frame into the preview |
 | Raman | a Raman spectrum where the red ring (the laser spot) is, with a frame of the place; right click: the Raman window (below) |
 | Stop `Space` | stops the stage and the scan, pauses the queue |
-| Light, Laser | on / off (the laser only with `mc-server --allow-laser`) |
+| Light, Laser | on / off; Settings → Laser *Lock* locks the laser (and Raman) in this program |
 | Focus | autofocus here |
 | Summary | how well each stitch went (below) |
 | Keys | every action and its key; change any of them |
@@ -141,7 +141,7 @@ The ATR8300's own spectrometer, driven the way the Optosky software drives it (s
 3. What happens: a frame of the place (as it is lit), then the lamp off, a **dark** spectrum (laser off), the laser on at the set power, *integration × average*, the laser off, the lamp back. The difference is the spectrum.
 4. It is kept in the project, `raman/<sample>/R001_<time>/`: `frame.png`, `spectrum.csv` (pixel, Raman shift 1/cm, raw, dark, dark subtracted: the Optosky software's columns), `spectrum.json` (where, when, settings, calibration, where the spot is in the frame). On the map each spectrum is a magenta dot with its name; the Raman window lists them, draws the one picked (the silicon line at 520 1/cm marked), *Go there*, a note into the lab journal.
 
-**Power.** BiSbTeSe and other thin dark flakes absorb strongly and burn: start at 1–5 mW, a short integration, and check that a second spectrum on the same place matches the first. The server needs `--allow-laser`; if the controller does not report its laser limit, `--laser-max` (100 mW by default) is the limit.
+**Power.** BiSbTeSe and other thin dark flakes absorb strongly and burn: start at 1–5 mW, a short integration, and check that a second spectrum on the same place matches the first. The laser can be locked in this program (Settings → Laser *Lock*, or *Laser locked* in the Raman window), so a stray click or key burns nothing; on the server it is blocked by `--no-laser`. If the controller does not report its laser limit, `--laser-max` (100 mW by default) is the limit.
 
 | Setting (Raman window) | Default | What |
 |---|---|---|
@@ -289,10 +289,10 @@ Viewer().watch()          # prints every operator action, like the server log
 | `m.stage` | `position`, `goto(x,y,z)`, `move(dx,dy,dz)`, `stop()`, `zero()`, `confirm()`, `motors(on)` |
 | `m.camera` | `exposure_ms`, `gain`, `auto_exposure(on)`, `white_balance()`, `state` |
 | `m.light.level` | 0..5 |
-| `m.laser.mw`, `m.laser.off()` | needs `mc-server --allow-laser` |
+| `m.laser.mw`, `m.laser.off()` | blocked when the server runs with `--no-laser` |
 | `m.cooler` | `on(bool)`, `temperature` |
 | `m.snap(...)` | `x/y/z` absolute or `dx/dy/dz` relative, `settle_ms`; returns a `Frame` |
-| `m.spectrum(laser_mw, integration_ms=1000, average=1, dark=True)` | Raman spectrum here: `counts`, `dark`, `shift` (1/cm per pixel), `calibration`, `pos_um`; needs `--allow-laser` |
+| `m.spectrum(laser_mw, integration_ms=1000, average=1, dark=True)` | Raman spectrum here: `counts`, `dark`, `shift` (1/cm per pixel), `calibration`, `pos_um` |
 | `m.live(seconds=, count=, fps=)` | live frames while you loop: `for f in m.live(seconds=5): ...` |
 | `m.latest()`, `m.fetch(seq)` | the newest frame; a re-fetch from the server ring |
 | `m.goto(x, y, z)`, `m.move(dx, dy, dz)`, `m.sleep(s)`, `m.snap()` | the everyday commands, one per line, each in its turn |
@@ -321,7 +321,7 @@ Options can live in `mc-server.conf` next to the exe, one per line, so nobody ty
 ```
 bind = 192.168.1.10
 operators = 192.168.1.20
-allow-laser = false
+no-laser = true
 ```
 
 **From outside the lab.** The safest way: a VPN (WireGuard, Tailscale, ZeroTier). The server stays "local only", the remote PC gets a VPN address (Tailscale's 100.64/10 already counts as local), nothing is opened to the Internet. Forwarding ports on the router with `--allow any --token ...` also works, but the traffic is not encrypted: the token and the frames cross the Internet in clear text, so prefer the VPN.
@@ -330,7 +330,7 @@ allow-laser = false
 
 **What protects the instrument**
 * Only addresses in `--allow` get an answer; only addresses in `--operators` may control; a token if set; one operator at a time.
-* The controller only receives the known Optosky commands (E305 for anything else), stage moves stay inside the soft limits, the laser is blocked unless the server is started with `--allow-laser`, and never above the controller's maximum.
+* The controller only receives the known Optosky commands (E305 for anything else), stage moves stay inside the soft limits, the laser can be blocked on the server (`--no-laser`) or locked in the operator program, and never goes above the controller's maximum.
 * Operator silent for 3 s: stage stops, laser off. Server hung: the guard process does the same over COM.
 * Session ids are random, commands are limited to 64 kB, viewers are limited in number (`--max-viewers`, 5) and in full-frame requests.
 
@@ -374,7 +374,7 @@ Each error is an `McError` with a `code`; the server log shows the same codes. G
 | E305 | controller | Command not allowed | Only the known Optosky commands are sent to the controller |
 | E306 | controller | Controller reports a failure | Check the motors and the cable; power-cycle the controller |
 | E307 | controller | Serial port error | Replug the USB; check the port in Device Manager |
-| E308 | controller | Laser not allowed (start mc-server with --allow-laser) | Start the server with --allow-laser |
+| E308 | controller | Laser blocked on the server (started with --no-laser) | Start mc-server without --no-laser |
 | E309 | controller | Laser power above the maximum | Ask for no more than the maximum the controller reports |
 | E310 | controller | Spectrum settings out of range | Integration 1..60000 ms, average 1..100 |
 | E311 | controller | The spectrometer gave no data | Repeat; check the controller USB; close the Optosky software |

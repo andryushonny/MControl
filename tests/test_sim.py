@@ -93,7 +93,7 @@ def test_viewers_see_what_the_operator_does(server):
         m.light.level = 2
         m.snap(x=50)
         with pytest.raises(McError):
-            m.laser.mw = 5
+            m.laser.mw = 500                               # above the maximum (100 mW in --sim)
         time.sleep(0.3)
         cmds = [(e["cmd"], e["state"]) for e in seen if e["event"] == "command"]
         assert ("light", "started") in cmds and ("light", "done") in cmds

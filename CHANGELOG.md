@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.36
+- The laser is allowed on the server by default (`--no-laser`, or `no-laser = true` in mc-server.conf, blocks it; an old `allow-laser = false` still blocks it).
+- Operator program: Settings → Laser *Lock* (also *Laser locked* in the Raman window): no laser, no Raman, no Find spot from this program until unlocked, so a stray click or key burns no sample; locking switches the laser off. Kept for the next start.
+
 ## 0.6.35
 - Raman spectra: *Raman* in the top bar (and a key in *Keys*) takes a spectrum where the laser spot is, with a frame of the place. The server drives the ATR8300 spectrometer as the Optosky software does (lamp off, dark, laser on, integration x average, read out, laser off, lamp back) and gives the Raman shift from the controller's own calibration, the same numbers as the Optosky program.
 - Raman window: laser power, integration, average, dark; *Find spot* (the laser spot's place in the frame, shown as a red ring on the map); the sample's spectra listed and drawn (Si 520 marked), *Go there*, notes. Kept in the project as frame.png, spectrum.csv (the Optosky columns) and spectrum.json; magenta dots on the map; into the lab journal.

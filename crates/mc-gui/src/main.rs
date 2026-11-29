@@ -201,6 +201,8 @@ pub struct App {
     pub summary_open: bool,
     /// the Raman window, a spectrum being taken, the laser spot being looked for, the spectrum shown
     pub raman_open: bool,
+    /// the laser locked in this program (Settings): no laser, no Raman, so a stray click burns nothing
+    pub laser_locked: bool,
     pub raman_job: Option<Arc<Mutex<raman::Job>>>,
     pub spot_job: Option<Arc<Mutex<Option<Result<geom::P2, String>>>>>,
     pub raman_sel: Option<u32>,
@@ -315,6 +317,7 @@ impl App {
             arrows_move_stage: stored("arrows_move_stage").as_deref() == Some("true"),
             summary_open: false,
             raman_open: false,
+            laser_locked: stored("laser_locked").as_deref() == Some("true"),
             raman_job: None,
             spot_job: None,
             raman_sel: None,
@@ -1417,10 +1420,14 @@ impl App {
     }
 
     /// Laser on at the project's power, or off. Off always works; on needs a power set and a server started
-    /// with --allow-laser.
+    /// without --no-laser, and the laser not locked here.
     pub fn laser(&mut self, on: bool) {
         if !on {
             self.link.send(serde_json::json!({"cmd": "laser", "mw": 0}));
+            return;
+        }
+        if self.laser_locked {
+            self.message = "laser locked (Settings): unlock it first".into();
             return;
         }
         let (_, _, max) = self.link.lamps();
@@ -1432,12 +1439,26 @@ impl App {
         self.link.send(serde_json::json!({"cmd": "laser", "mw": mw}));
     }
 
+    /// Lock or unlock the laser; locking switches it off now.
+    pub fn lock_laser(&mut self, lock: bool) {
+        self.laser_locked = lock;
+        if lock {
+            self.link.send(serde_json::json!({"cmd": "laser", "mw": 0}));
+        }
+        self.act("laser_lock", json!({"locked": lock}));
+    }
+
     /// A Raman spectrum where the laser spot is, with a frame of the place (Raman window).
     pub fn raman_measure(&mut self) {
         if self.raman_job.is_some() || self.link.stage_pos().is_none() {
             return;
         }
         let s = self.proj.raman.clone();
+        if self.laser_locked {
+            self.message = "Raman: the laser is locked (Settings, or the Raman window): unlock it first".into();
+            self.raman_open = true;
+            return;
+        }
         if s.laser_mw == 0 {
             self.message = "Raman: set the laser power in the Raman window first".into();
             self.raman_open = true;
@@ -1453,6 +1474,10 @@ impl App {
 
     pub fn find_laser_spot(&mut self) {
         if self.spot_job.is_some() || self.link.stage_pos().is_none() {
+            return;
+        }
+        if self.laser_locked {
+            self.message = "laser locked: unlock it first".into();
             return;
         }
         let mw = self.proj.raman.laser_mw.clamp(1, 2);
@@ -1840,6 +1865,7 @@ impl eframe::App for App {
         storage.set_string("arrow_dirs", serde_json::to_string(&self.arrow_dirs).unwrap_or_default());
         storage.set_string("view_rot", self.view_rot.to_string());
         storage.set_string("arrows_move_stage", self.arrows_move_stage.to_string());
+        storage.set_string("laser_locked", self.laser_locked.to_string());
         storage.set_string("keys", self.keys.save());
         storage.set_string("arrow_frac", self.arrow_frac.to_string());
     }

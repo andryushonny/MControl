@@ -32,7 +32,7 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             }
             let busy_r = app.raman_job.is_some();
             let rl = if busy_r { RichText::new("Raman...").color(Color32::from_rgb(255, 120, 255)) } else { RichText::new(with_key("Raman", app.keys.text(crate::keys::Act::Raman))) };
-            let rb = ui.add_enabled(!busy_r, egui::Button::new(rl)).on_hover_text(format!(
+            let rb = ui.add_enabled(!busy_r && !app.laser_locked, egui::Button::new(rl)).on_hover_text(format!(
                 "a Raman spectrum where the red ring is (the laser spot), with a frame of the place: lamp off, dark, laser {} mW for {} ms x {}, laser off, lamp back. Right click: the Raman window",
                 app.proj.raman.laser_mw, app.proj.raman.integration_ms, app.proj.raman.average));
             if rb.clicked() {
@@ -49,7 +49,13 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             if ui.button(lt).on_hover_text("F2: on / off (level in Settings)").clicked() {
                 app.toggle_light();
             }
-            let lz = if laser_mw > 0 { RichText::new(format!("LASER {laser_mw} mW")).strong().color(Color32::from_rgb(255, 70, 70)) } else { RichText::new("Laser off") };
+            let lz = if laser_mw > 0 {
+                RichText::new(format!("LASER {laser_mw} mW")).strong().color(Color32::from_rgb(255, 70, 70))
+            } else if app.laser_locked {
+                RichText::new("Laser locked").color(Color32::from_gray(120))
+            } else {
+                RichText::new("Laser off")
+            };
             if ui.button(lz).on_hover_text("Shift+F3: on, F3 or Space: off (power in Settings)").clicked() {
                 app.laser(laser_mw == 0);
             }
@@ -657,8 +663,12 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                     if ui.button(RichText::new(format!("Switch off ({laser_mw} mW on)")).color(Color32::from_rgb(255, 90, 90))).clicked() {
                         app.laser(false);
                     }
-                } else if ui.button("Switch on").on_hover_text("needs mc-server started with --allow-laser").clicked() {
+                } else if ui.add_enabled(!app.laser_locked, egui::Button::new("Switch on")).clicked() {
                     app.laser(true);
+                }
+                let mut lock = app.laser_locked;
+                if ui.checkbox(&mut lock, "Lock").on_hover_text("no laser and no Raman from this program, so a stray click or key burns nothing; locking switches the laser off. Kept for the next start").changed() {
+                    app.lock_laser(lock);
                 }
             });
             ui.end_row();
@@ -1899,7 +1909,7 @@ pub fn raman_window(app: &mut App, ctx: &egui::Context) {
         });
         ui.horizontal(|ui| {
             let busy = app.raman_job.is_some();
-            let can = !busy && app.link.stage_pos().is_some() && app.proj.raman.seconds() <= 100.0;
+            let can = !busy && !app.laser_locked && app.link.stage_pos().is_some() && app.proj.raman.seconds() <= 100.0;
             let label = match &app.raman_job {
                 Some(j) => format!("Taking: {}...", j.lock().unwrap().phase),
                 None => "Take spectrum".into(),
@@ -1908,11 +1918,15 @@ pub fn raman_window(app: &mut App, ctx: &egui::Context) {
                 app.raman_measure();
             }
             let sb = app.spot_job.is_some();
-            if ui.add_enabled(!sb && !busy && app.link.stage_pos().is_some(), egui::Button::new(if sb { "Finding..." } else { "Find spot" }))
+            if ui.add_enabled(!sb && !busy && !app.laser_locked && app.link.stage_pos().is_some(), egui::Button::new(if sb { "Finding..." } else { "Find spot" }))
                 .on_hover_text("lamp off, laser on at 1-2 mW, one frame: the brightest blob is the spot. Best on bare substrate, in focus")
                 .clicked()
             {
                 app.find_laser_spot();
+            }
+            let mut lock = app.laser_locked;
+            if ui.checkbox(&mut lock, "Laser locked").on_hover_text("no laser and no Raman until unlocked (also in Settings)").changed() {
+                app.lock_laser(lock);
             }
             if laser_now > 0 {
                 ui.label(RichText::new(format!("LASER ON {laser_now} mW")).strong().color(Color32::from_rgb(255, 70, 70)));

@@ -96,7 +96,7 @@ class Light(_Part):
 
 
 class Laser(_Part):
-    """Laser power, mW. Needs mc-server --allow-laser."""
+    """Laser power, mW. Blocked when mc-server runs with --no-laser."""
 
     @property
     def mw(self):
@@ -284,7 +284,7 @@ class Microscope(_Client):
         return s.frame(r["seq"], timeout=(timeout_ms or 5000) / 1000 + 5)
 
     def spectrum(self, laser_mw, integration_ms=1000, average=1, dark=True):
-        """Raman spectrum where the laser spot is (needs mc-server --allow-laser): the lamp off, the dark first
+        """Raman spectrum where the laser spot is: the lamp off, the dark first
         (laser off) if asked, then the laser on, `average` exposures of `integration_ms`, the laser off and the
         lamp back. Returns a dict: counts, dark (or None), shift (Raman shift 1/cm per pixel, as the Optosky
         software computes it, or None without a calibration), calibration, pos_um and the settings."""
