@@ -100,6 +100,42 @@ pub enum NoteTarget {
     Selection(u32),
 }
 
+/// A map read from disk: its place and size, its small copy (with its factor), and the whole of it if asked.
+pub struct Loaded {
+    raw: geom::Affine,
+    size: (usize, usize),
+    over: (Arc<Pyramid>, f64),
+    full: Option<Arc<Pyramid>>,
+}
+
+/// MC_PROFILE=1: the time each part of a frame takes, printed every 300 frames (mean and worst, ms).
+#[derive(Default)]
+pub struct Prof {
+    parts: Vec<(&'static str, f64, f64)>,
+    frames: u32,
+}
+
+impl Prof {
+    fn add(&mut self, name: &'static str, ms: f64) {
+        match self.parts.iter_mut().find(|p| p.0 == name) {
+            Some(p) => {
+                p.1 += ms;
+                p.2 = p.2.max(ms);
+            }
+            None => self.parts.push((name, ms, ms)),
+        }
+    }
+    fn frame(&mut self) {
+        self.frames += 1;
+        if self.frames >= 300 {
+            let t: Vec<String> = self.parts.iter().map(|p| format!("{} {:.2}/{:.1}", p.0, p.1 / self.frames as f64, p.2)).collect();
+            eprintln!("PROF ms mean/worst: {}", t.join("  "));
+            self.parts.clear();
+            self.frames = 0;
+        }
+    }
+}
+
 pub struct ExportState {
     pub done: usize,
     pub total: usize,
@@ -137,10 +173,31 @@ pub struct App {
     pub maps: HashMap<String, Picture>,
     /// each map's placement as stitched (map pixel -> stage), before Align's correction
     pub map_raw: HashMap<String, geom::Affine>,
+    /// each map's size in pixels (from its manifest)
+    pub map_size: HashMap<String, (usize, usize)>,
+    /// each map's small copy and how many map pixels one of its pixels is: always in memory, drawn from afar
+    pub overviews: HashMap<String, (Picture, f64)>,
+    /// whole maps the screen needs now (set while drawing) and those Align needs
+    pub want_full: std::collections::HashSet<String>,
+    need: std::collections::HashSet<String>,
+    map_used: HashMap<String, u64>,
+    map_budget: f64,
+    /// maps whose crosses were carried over from the selection's older map; selections Align could not place
+    carried: std::collections::HashSet<String>,
+    align_failed: std::collections::HashSet<u32>,
+    /// the lattice checked against the base map: what was found, and whether it is good
+    pub lattice_check: Option<(String, bool)>,
+    /// the height each selection's card had when last drawn
+    pub card_h: HashMap<u32, f32>,
+    lattice_check_key: String,
+    /// the project is written at most once a second
+    saved_at: Instant,
+    /// MC_PROFILE: where a frame's time goes
+    prof: Option<Prof>,
     map_failed: std::collections::HashSet<String>,
     loading: HashMap<String, ()>,
-    load_tx: Sender<(String, Result<(Arc<Pyramid>, geom::Affine), String>)>,
-    load_rx: Receiver<(String, Result<(Arc<Pyramid>, geom::Affine), String>)>,
+    load_tx: Sender<(String, Result<Loaded, String>)>,
+    load_rx: Receiver<(String, Result<Loaded, String>)>,
     /// the preview map: small pictures of where the camera has been
     pub thumbs: Vec<Picture>,
     /// the preview ("fog of war") of the other objectives, kept while another is on
@@ -302,6 +359,19 @@ impl App {
             focus: None,
             maps: HashMap::new(),
             map_raw: HashMap::new(),
+            map_size: HashMap::new(),
+            overviews: HashMap::new(),
+            want_full: Default::default(),
+            need: Default::default(),
+            map_used: HashMap::new(),
+            map_budget: std::env::var("MC_MAP_MB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2500.0) * 1e6,
+            carried: Default::default(),
+            align_failed: Default::default(),
+            lattice_check: None,
+            card_h: HashMap::new(),
+            lattice_check_key: String::new(),
+            saved_at: Instant::now(),
+            prof: std::env::var("MC_PROFILE").is_ok().then(Prof::default),
             map_failed: Default::default(),
             loading: HashMap::new(),
             load_tx,
@@ -409,8 +479,7 @@ impl App {
     /// New white balance: the maps are loaded again with it (they are balanced when loaded).
     pub fn set_white(&mut self, g: [f64; 3]) {
         self.proj.wb = g;
-        self.maps.clear();
-        self.map_raw.clear();
+        self.forget_maps();
         self.changed();
     }
 
@@ -590,144 +659,192 @@ impl App {
         self.changed();
     }
 
-    /// The stage box of a selection's map as it stands now.
+    /// The stage box of a selection's map as it stands now (from its manifest: the map need not be in memory).
     fn map_box(&self, id: u32) -> Option<geom::Rect> {
         let s = self.proj.sample().selections.iter().find(|s| s.id == id)?;
-        let (p, a) = self.map_of(s)?;
-        let (w, h) = p.size();
+        let m = s.best_scan()?.map.as_ref()?;
+        let (raw, (w, h)) = (self.map_raw.get(m)?, *self.map_size.get(m)?);
+        let a = s.fix.map(|f| raw.then(&f)).unwrap_or(*raw);
         let c = [[0.0, 0.0], [w as f64, 0.0], [w as f64, h as f64], [0.0, h as f64]].map(|q| a.apply(q));
         Some(geom::Rect { x0: c.iter().map(|q| q[0]).fold(f64::MAX, f64::min), y0: c.iter().map(|q| q[1]).fold(f64::MAX, f64::min), x1: c.iter().map(|q| q[0]).fold(f64::MIN, f64::max), y1: c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) })
     }
 
-    /// The crosses marked on a selection's map follow the map: where they are on the stage now.
+    /// The crosses marked on a selection's map (the one shown) follow the map: where they are on the stage now.
     fn sync_crosses(&mut self, id: u32) {
-        let fix = self.proj.sample().selections.iter().find(|s| s.id == id).and_then(|s| s.fix);
-        for c in self.proj.sample_mut().crosses.iter_mut().filter(|c| c.sel == Some(id)) {
-            if let Some(r) = c.raw {
-                c.at = fix.map(|f| f.apply(r)).unwrap_or(r);
+        let smp = self.proj.sample();
+        let fix = smp.selections.iter().find(|s| s.id == id).and_then(|s| s.fix);
+        let active: Vec<bool> = smp.crosses.iter().map(|c| smp.cross_active(c)).collect();
+        for (c, on) in self.proj.sample_mut().crosses.iter_mut().zip(active) {
+            if c.sel == Some(id) && on {
+                if let Some(r) = c.raw {
+                    c.at = fix.map(|f| f.apply(r)).unwrap_or(r);
+                }
             }
         }
     }
 
-    /// The signed crosses of each selection (and the lattice), as text: a change is seen by comparing.
+    /// The signed crosses of each selection (those of the map shown), as text: a change is seen by comparing.
     fn cross_signatures(&self) -> HashMap<u32, String> {
         let smp = self.proj.sample();
         let mut m: HashMap<u32, String> = HashMap::new();
-        for c in smp.crosses.iter().filter(|c| c.label.is_some()) {
+        for c in smp.crosses.iter().filter(|c| c.label.is_some() && smp.cross_active(c)) {
             let p = c.raw.unwrap_or(c.at);
             *m.entry(c.sel.unwrap_or(0)).or_default() += &format!("{:?}{:.3},{:.3};", c.label, p[0], p[1]);
         }
         m
     }
 
-    pub fn align_all(&mut self) {
-        self.align(false);
+    /// The live picture against a map at the same place: the shift that lays the map on what the camera sees
+    /// now. Only with the stage still, the same objective, and the camera well inside the map.
+    fn live_shift(&self, st: &project::Selection) -> Option<(P2, f64)> {
+        if self.proj.optics_of(st).objective != self.proj.optics().objective {
+            return None;
+        }
+        if self.link.state.lock().unwrap().live.as_ref().is_none_or(|l| l.moving) {
+            return None;
+        }
+        let (_, live) = self.live_pic.as_ref()?;
+        let (pic, pb) = self.map_of(st)?;
+        let boxed = |c: [P2; 4]| geom::Rect { x0: c.iter().map(|q| q[0]).fold(f64::MAX, f64::min), y0: c.iter().map(|q| q[1]).fold(f64::MAX, f64::min), x1: c.iter().map(|q| q[0]).fold(f64::MIN, f64::max), y1: c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) };
+        let lb = boxed(live.corners());
+        let (w, h) = pic.size();
+        let mb = boxed([[0.0, 0.0], [w as f64, 0.0], [w as f64, h as f64], [0.0, h as f64]].map(|q| pb.apply(q)));
+        let ov = geom::Rect { x0: lb.x0.max(mb.x0), y0: lb.y0.max(mb.y0), x1: lb.x1.min(mb.x1), y1: lb.y1.min(mb.y1) };
+        if ov.x1 <= ov.x0 || ov.y1 <= ov.y0 || (ov.x1 - ov.x0) * (ov.y1 - ov.y0) < 0.5 * (lb.x1 - lb.x0) * (lb.y1 - lb.y0) {
+            return None;
+        }
+        let f = self.proj.optics().field_um();
+        align::overlap_shift(&live.pyr, &live.to_stage, &pic.pyr, &pb, &ov, (0.1 * f[0].min(f[1])).clamp(3.0, 15.0))
     }
 
-    /// Every map of the sample put where it belongs, each once (`again`: also those aligned before):
-    ///  1. the base map (the one the lattice's crosses were marked on) and maps placed by hand stay;
-    ///  2. a map with signed crosses of its own goes where they say: its crosses onto their lattice places
-    ///     (one cross: a shift; more: a shift and a turn);
-    ///  3. the others one by one, each onto a map already placed that it overlaps most, by the picture in the
-    ///     overlap (a shift only); without an overlap, by the lattice's crosses found on it; else left.
-    /// Nothing is stretched: every distance within a map stays as stitched. No map is moved twice, so it ends.
-    pub fn align(&mut self, again: bool) {
+    pub fn align_all(&mut self) {
+        self.auto_align = true;
+    }
+
+    /// One step of putting the maps where they belong; true while there is more to do (or a map it needs is
+    /// still being read). Each map is placed once:
+    ///  1. crosses signed on an older map of a selection are found again on its new map (each stitch has its
+    ///     own crosses: a stitch never lays a cross exactly where the last one did);
+    ///  2. the base map (its crosses carry the lattice) and maps placed by hand stay; a map with signed crosses
+    ///     of its own goes where they say (one cross: a shift; more: a shift and a turn);
+    ///  3. one map more: first onto what the camera sees now, if the camera stands on it; then onto the placed
+    ///     map it overlaps most, by the picture in the overlap (a shift); without one, by the lattice's crosses
+    ///     found on it; else it is left, and said so.
+    /// Nothing is stretched. One map a step, two maps in memory at most: a hundred selections do not fill it.
+    fn align_step(&mut self) -> bool {
         let sample = self.proj.sample().clone();
         let lattice = sample.lattice.clone();
         let base = sample.base_sel().or(sample.lattice_sel);
         let design = sample.design.is_some();
-        let mut report: Vec<String> = vec![];
-        let ids: Vec<u32> = {
-            let mut v: Vec<u32> = sample.selections.iter().filter(|s| self.map_of(s).is_some()).map(|s| s.id).collect();
-            v.sort();
+        let cur = |s: &project::Selection| s.best_scan().and_then(|b| b.map.clone());
+        // every map's size and place known first (its overview read)
+        if sample.selections.iter().any(|s| cur(s).is_some_and(|m| !self.map_raw.contains_key(&m) && !self.map_failed.contains(&m))) {
+            return true;
+        }
+        let with_map: Vec<&project::Selection> = {
+            let mut v: Vec<&project::Selection> = sample.selections.iter().filter(|s| cur(s).is_some_and(|m| self.map_raw.contains_key(&m))).collect();
+            v.sort_by_key(|s| s.id);
             v
         };
-        let name = |id: u32| sample.selections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
-        let (mut placed, mut todo): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
-        for &id in &ids {
-            let s = sample.selections.iter().find(|s| s.id == id).unwrap();
-            if s.manual {
-                placed.push(id);
+        let mut report: Vec<String> = vec![];
+        let mut touched = false;
+        // 1. crosses carried over to a new map
+        for s in with_map.iter().filter(|s| !s.manual && !s.aligned) {
+            let m = cur(s).unwrap();
+            let mine: Vec<&project::Cross> = sample.crosses.iter().filter(|c| c.sel == Some(s.id) && c.label.is_some() && c.raw.is_some()).collect();
+            if mine.is_empty() || self.carried.contains(&m) || mine.iter().any(|c| c.map.is_none() || c.map.as_deref() == Some(m.as_str())) {
                 continue;
             }
-            let is_base = Some(id) == base;
-            if is_base && s.aligned && !again {
-                placed.push(id);
-                continue;
+            if !self.maps.contains_key(&m) {
+                self.need = [m].into_iter().collect();
+                return true;
             }
-            // 2. its own signed crosses
-            let own: Vec<usize> = sample.crosses.iter().enumerate().filter(|(_, c)| c.sel == Some(id) && c.label.is_some() && c.raw.is_some()).map(|(k, _)| k).collect();
-            if let (false, Some(l)) = (own.is_empty(), lattice.as_ref()) {
-                // a map not placed yet (new, stitched again): each cross looked for once more near its place on it
-                if !s.aligned {
-                    if let Some((pic, _)) = self.map_of(s) {
-                        let raw_place = s.best_scan().and_then(|b| b.map.as_ref()).and_then(|m| self.map_raw.get(m)).copied();
-                        if let Some(rp) = raw_place {
-                            let p = l.pitch();
-                            let r_um = if design { 6.5 } else { (0.15 * p[0].min(p[1])).min(10.0) };
-                            let r_px = (r_um / rp.scale()).round().max(6.0) as usize;
-                            let arm = design.then(|| (5.0 / rp.scale()).round() as usize);
-                            let pyr = pic.pyr.clone();
-                            let base_px = pyr.base();
-                            let mut moved = vec![];
-                            for &k in &own {
-                                let q = sample.crosses[k].raw.unwrap();
-                                let uv = rp.inverse().apply(q);
-                                if let Some((u, v)) = cross::refine_arm(base_px, uv[0], uv[1], r_px, arm) {
-                                    let f = rp.apply([u, v]);
-                                    if geom::len(geom::sub(f, q)) < r_um {
-                                        moved.push((k, f));
-                                    }
-                                }
-                            }
-                            for (k, f) in moved {
-                                self.proj.sample_mut().crosses[k].raw = Some(f);
-                            }
-                        }
+            self.carried.insert(m.clone());
+            // the newest cross of each number
+            let mut latest: Vec<&project::Cross> = vec![];
+            for c in mine.iter().rev() {
+                if !latest.iter().any(|x| x.label == c.label) {
+                    latest.push(c);
+                }
+            }
+            let (pic, rp) = (self.maps.get(&m).unwrap().pyr.clone(), self.map_raw[&m]);
+            let r_um = match (design, &lattice) {
+                (true, _) => 6.5,
+                (false, Some(l)) => (0.15 * l.pitch()[0].min(l.pitch()[1])).min(10.0),
+                _ => 8.0,
+            };
+            let r_px = (r_um / rp.scale()).round().max(6.0) as usize;
+            let arm = design.then(|| (5.0 / rp.scale()).round() as usize);
+            let mut n = 0;
+            for c in &latest {
+                let q = c.raw.unwrap();
+                let uv = rp.inverse().apply(q);
+                if let Some((u, v)) = cross::refine_arm(pic.base(), uv[0], uv[1], r_px, arm) {
+                    let f = rp.apply([u, v]);
+                    if geom::len(geom::sub(f, q)) < r_um {
+                        // on the base its place on the stage is kept (the lattice stays); else set when placed
+                        self.proj.sample_mut().crosses.push(project::Cross { at: c.at, label: c.label, sel: c.sel, raw: Some(f), map: Some(m.clone()) });
+                        n += 1;
                     }
                 }
-                let crosses = self.proj.sample().crosses.clone();
-                // the base's crosses carry the lattice: they stay where they are; the others go to their nodes
-                let pairs: Vec<(P2, P2)> = own.iter().map(|&k| {
-                    let c = &crosses[k];
-                    let lb = c.label.unwrap();
-                    (c.raw.unwrap(), if is_base { c.at } else { l.at(lb[0] as f64, lb[1] as f64) })
-                }).collect();
-                let fix = if pairs.len() == 1 {
-                    geom::Affine([1.0, 0.0, pairs[0].1[0] - pairs[0].0[0], 0.0, 1.0, pairs[0].1[1] - pairs[0].0[1]])
-                } else {
-                    align::rigid(&pairs)
-                };
-                let rms = (pairs.iter().map(|(a, b)| geom::len(geom::sub(fix.apply(*a), *b)).powi(2)).sum::<f64>() / pairs.len() as f64).sqrt();
-                if let Some(x) = self.proj.selection_mut(id) {
-                    x.fix = Some(fix);
-                    x.aligned = true;
-                }
-                self.sync_crosses(id);
-                if !is_base {
-                    report.push(format!("{}: by its {} cross(es), {:.2} um left", s.name, pairs.len(), rms));
-                }
-                placed.push(id);
-                continue;
             }
-            if is_base || (s.aligned && !again) {
-                if let Some(x) = self.proj.selection_mut(id) {
-                    x.aligned = true;
-                }
-                placed.push(id);
-                continue;
-            }
-            todo.push(id);
+            report.push(format!("{}: {n} of {} crosses found again on its new map", s.name, latest.len()));
+            touched = true;
         }
-        // 3. the chain: nothing placed yet -> the oldest map stays, the others come onto it
-        if placed.is_empty() && !todo.is_empty() {
-            let first = todo.remove(0);
-            if let Some(x) = self.proj.selection_mut(first) {
+        if touched {
+            let _ = self.proj.sample_mut().refit();
+        }
+        // 2. by their own crosses
+        let smp = self.proj.sample().clone();
+        let lattice = smp.lattice.clone();
+        for s in with_map.iter().filter(|s| !s.manual) {
+            let is_base = Some(s.id) == base;
+            if is_base && s.aligned {
+                continue;
+            }
+            let own: Vec<&project::Cross> = smp.crosses.iter().filter(|c| c.sel == Some(s.id) && c.label.is_some() && c.raw.is_some() && smp.cross_active(c)).collect();
+            let Some(l) = lattice.as_ref() else { continue };
+            if own.is_empty() {
+                continue;
+            }
+            // the base's crosses carry the lattice: they stay where they are; the others go to their places
+            let pairs: Vec<(P2, P2)> = own.iter().map(|c| {
+                let lb = c.label.unwrap();
+                (c.raw.unwrap(), if is_base { c.at } else { l.at(lb[0] as f64, lb[1] as f64) })
+            }).collect();
+            let fix = if pairs.len() == 1 {
+                geom::Affine([1.0, 0.0, pairs[0].1[0] - pairs[0].0[0], 0.0, 1.0, pairs[0].1[1] - pairs[0].0[1]])
+            } else {
+                align::rigid(&pairs)
+            };
+            let same = s.fix.is_some_and(|f| f.0.iter().zip(fix.0.iter()).all(|(a, b)| (a - b).abs() < 1e-7));
+            if same && s.aligned {
+                continue;
+            }
+            let rms = (pairs.iter().map(|(a, b)| geom::len(geom::sub(fix.apply(*a), *b)).powi(2)).sum::<f64>() / pairs.len() as f64).sqrt();
+            if let Some(x) = self.proj.selection_mut(s.id) {
+                x.fix = Some(fix);
                 x.aligned = true;
             }
-            placed.push(first);
+            self.sync_crosses(s.id);
+            touched = true;
+            if !is_base {
+                report.push(format!("{}: by its {} cross(es), {:.2} um left", s.name, pairs.len(), rms));
+            }
         }
-        while !todo.is_empty() {
+        // 3. one map more
+        let now = self.proj.sample().clone();
+        let state = |id: u32| now.selections.iter().find(|s| s.id == id).unwrap();
+        let placed: Vec<u32> = with_map.iter().map(|s| s.id).filter(|id| {
+            let s = state(*id);
+            s.manual || s.aligned || (Some(*id) == base && !now.crosses.is_empty())
+        }).collect();
+        let todo: Vec<u32> = with_map.iter().map(|s| s.id).filter(|id| !placed.contains(id) && !self.align_failed.contains(id)).collect();
+        let mut more = true;
+        if todo.is_empty() {
+            more = false;
+        } else {
+            // the pair with the largest overlap (boxes from the manifests); none placed yet: the oldest map, alone
             let mut best: Option<(f64, u32, u32, geom::Rect)> = None;
             for &t in &todo {
                 let Some(bt) = self.map_box(t) else { continue };
@@ -746,60 +863,141 @@ impl App {
                 Some((_, t, p, ov)) => (*t, Some((*p, *ov))),
                 None => (todo[0], None),
             };
-            todo.retain(|x| *x != t);
-            let st = self.proj.sample().selections.iter().find(|s| s.id == t).cloned().unwrap();
-            let mut done = false;
-            if let Some((p, ov)) = onto {
-                let sp = self.proj.sample().selections.iter().find(|s| s.id == p).cloned().unwrap();
-                if let (Some((pa_pic, pa)), Some((pb_pic, pb))) = (self.map_of(&sp), self.map_of(&st)) {
-                    // another objective sits off by tens of um; the same one by the stage's few
-                    let same = sp.objective == st.objective;
-                    let m = ov.size()[0].min(ov.size()[1]);
-                    let search = if same { (0.2 * m).clamp(8.0, 40.0) } else { (0.3 * m).clamp(30.0, 150.0) };
-                    if let Some((sh, ncc)) = align::overlap_shift(&pa_pic.pyr, &pa, &pb_pic.pyr, &pb, &ov, search) {
-                        report.push(format!("{} onto {}: {:.2} um (match {:.2})", st.name, sp.name, geom::len(sh), ncc));
-                        if let Some(x) = self.proj.selection_mut(t) {
-                            let tr = geom::Affine([1.0, 0.0, sh[0], 0.0, 1.0, sh[1]]);
-                            x.fix = Some(match x.fix {
-                                Some(f) => f.then(&tr),
-                                None => tr,
-                            });
-                            x.aligned = true;
+            let st = state(t).clone();
+            let mt = cur(&st).unwrap();
+            // its partners: the placed maps it overlaps most (three at most)
+            let mut partners: Vec<(u32, geom::Rect)> = vec![];
+            if let (Some((area, _, _, _)), Some(bt)) = (best.as_ref(), self.map_box(t)) {
+                let mut all: Vec<(f64, u32, geom::Rect)> = placed.iter().filter_map(|&p| {
+                    let bp = self.map_box(p)?;
+                    let o = geom::Rect { x0: bt.x0.max(bp.x0), y0: bt.y0.max(bp.y0), x1: bt.x1.min(bp.x1), y1: bt.y1.min(bp.y1) };
+                    (o.x1 > o.x0 && o.y1 > o.y0).then(|| ((o.x1 - o.x0) * (o.y1 - o.y0), p, o))
+                }).filter(|x| x.0 >= area / 3.0).collect();
+                all.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                partners = all.into_iter().take(3).map(|x| (x.1, x.2)).collect();
+            }
+            let _ = onto;
+            let wanted: Vec<String> = std::iter::once(mt.clone()).chain(partners.iter().filter_map(|(p, _)| cur(state(*p)))).collect();
+            if wanted.iter().any(|m| self.map_failed.contains(m)) {
+                self.align_failed.insert(t);
+            } else if wanted.iter().any(|m| !self.maps.contains_key(m)) {
+                // read them (the next steps wait)
+                self.need = wanted.into_iter().collect();
+                return true;
+            } else {
+                let mut done = false;
+                let mut how: Vec<String> = vec![];
+                let shift = |app: &mut App, sh: P2| {
+                    if let Some(x) = app.proj.selection_mut(t) {
+                        let tr = geom::Affine([1.0, 0.0, sh[0], 0.0, 1.0, sh[1]]);
+                        x.fix = Some(match x.fix {
+                            Some(f) => f.then(&tr),
+                            None => tr,
+                        });
+                    }
+                };
+                // a. onto what the camera sees now
+                if let Some((sh, ncc)) = self.live_shift(&st) {
+                    shift(self, sh);
+                    how.push(format!("onto the live picture {:.2} um (match {:.2})", geom::len(sh), ncc));
+                    done = true;
+                }
+                // b. onto the placed maps it overlaps (the largest overlap and up to two more of at least a third of
+                //    it): the shifts they ask for, averaged by how well and how widely each matches. One neighbour
+                //    alone passes its own small error on down the chain; several hold each other
+                {
+                    let stn = self.proj.sample().selections.iter().find(|s| s.id == t).cloned().unwrap();
+                    let (mut sw, mut sx, mut sy) = (0.0, 0.0, 0.0);
+                    let mut names = vec![];
+                    for (p, ov) in &partners {
+                        let sp = state(*p).clone();
+                        if let (Some((pa_pic, pa)), Some((pb_pic, pb))) = (self.map_of(&sp), self.map_of(&stn)) {
+                            // another objective sits off by tens of um; the same one by the stage's few
+                            let same = sp.objective == st.objective;
+                            let mm = ov.size()[0].min(ov.size()[1]);
+                            let search = if same { (0.2 * mm).clamp(8.0, 40.0) } else { (0.3 * mm).clamp(30.0, 150.0) };
+                            if let Some((sh, ncc)) = align::overlap_shift(&pa_pic.pyr, &pa, &pb_pic.pyr, &pb, ov, search) {
+                                let w = ncc.max(0.05) * (ov.size()[0] * ov.size()[1]).sqrt();
+                                sw += w;
+                                sx += w * sh[0];
+                                sy += w * sh[1];
+                                names.push(format!("{} ({:.2})", sp.name, ncc));
+                            }
                         }
+                    }
+                    if sw > 0.0 {
+                        let sh = [sx / sw, sy / sw];
+                        shift(self, sh);
+                        how.push(format!("onto {} by {:.2} um", names.join(", "), geom::len(sh)));
                         done = true;
                     }
                 }
-            }
-            if !done {
-                // by the lattice's crosses found on the map itself (a shift and a turn)
-                if let (Some(l), Some((pic, now))) = (lattice.as_ref(), self.map_of(&st)) {
-                    if let Ok(a) = align::align_to(l, &st.rect, pic.pyr.base(), &now, None, true) {
-                        if a.rms_um < 1.0 {
-                            report.push(format!("{}: by {} crosses found on it, {:.2} um left", st.name, a.crosses, a.rms_um));
-                            if let Some(x) = self.proj.selection_mut(t) {
-                                x.fix = Some(match x.fix {
-                                    Some(f) => f.then(&a.fix),
-                                    None => a.fix,
-                                });
-                                x.aligned = true;
+                // c. by the lattice's crosses found on the map itself (a shift and a turn)
+                if !done {
+                    let stn = self.proj.sample().selections.iter().find(|s| s.id == t).cloned().unwrap();
+                    if let (Some(l), Some((pic, place))) = (lattice.as_ref(), self.map_of(&stn)) {
+                        if let Ok(a) = align::align_to(l, &st.rect, pic.pyr.base(), &place, None, true) {
+                            if a.rms_um < 1.0 {
+                                how.push(format!("by {} crosses found on it, {:.2} um left", a.crosses, a.rms_um));
+                                if let Some(x) = self.proj.selection_mut(t) {
+                                    x.fix = Some(match x.fix {
+                                        Some(f) => f.then(&a.fix),
+                                        None => a.fix,
+                                    });
+                                }
+                                done = true;
                             }
-                            done = true;
                         }
                     }
                 }
+                if done || placed.is_empty() {
+                    // (the first map of a sample, with nothing to place it by, is where the others come to)
+                    if let Some(x) = self.proj.selection_mut(t) {
+                        x.aligned = true;
+                    }
+                    if done {
+                        report.push(format!("{}: {}", st.name, how.join(", then ")));
+                    }
+                } else {
+                    self.align_failed.insert(t);
+                    report.push(format!("{}: nothing to place it by (no overlap that matches, no crosses): as stitched; Move it, or mark a cross on it", st.name));
+                }
+                self.sync_crosses(t);
+                touched = true;
             }
-            if !done {
-                report.push(format!("{}: nothing to place it by (no overlap that matches, no crosses): as stitched; Move it, or mark a cross on it", name(t)));
+        }
+        if !more {
+            self.need.clear();
+            // the lattice against the base map, once: are its crosses where the lattice puts them?
+            if let (Some(l), Some(b)) = (lattice.as_ref(), base.and_then(|id| now.selections.iter().find(|s| s.id == id))) {
+                if let Some(m) = cur(b) {
+                    let key = format!("{l:?}|{m}|{:?}", b.fix);
+                    if key != self.lattice_check_key {
+                        if !self.maps.contains_key(&m) && !self.map_failed.contains(&m) {
+                            self.need = [m].into_iter().collect();
+                            return true;
+                        }
+                        self.lattice_check_key = key;
+                        self.lattice_check = self.map_of(b).and_then(|(pic, place)| {
+                            let bx = self.map_box(b.id)?;
+                            Some(match align::align_to(l, &bx, pic.pyr.base(), &place, None, true) {
+                                Ok(a) => (format!("check: {} crosses found on the base map where the lattice puts them; off by {:.2} um, scatter {:.2} um", a.crosses, a.moved_um, a.rms_um), a.moved_um < 1.0 && a.rms_um < 1.0),
+                                Err(_) => ("check: no crosses found on the base map where the lattice puts them (wrong numbers, or too faint)".to_string(), false),
+                            })
+                        });
+                    }
+                }
             }
-            self.sync_crosses(t);
-            placed.push(t);
         }
         self.cross_sigs = self.cross_signatures();
         if !report.is_empty() {
             self.message = format!("Aligned: {}", report.join("; "));
             self.act("aligned", json!({"maps": report.join("; ")}));
+        }
+        if touched {
             self.changed();
         }
+        more
     }
 
     /// `orientation_only`: the camera's turn / mirror and scale (3 frames); else also the distortion (9 frames).
@@ -1009,17 +1207,29 @@ impl App {
         }
     }
 
-    /// Stitched maps of the current sample: load the ones not loaded yet (in the background).
+    /// Every map of the sample has a small copy (overview) in memory; the whole map only while it is looked at
+    /// closely or Align works on it. Whole maps are read two at a time and leave again (the least recently used
+    /// first) when together they pass the budget (MC_MAP_MB, 2500 MB): a hundred selections stay light.
     fn load_maps(&mut self) {
-        let wanted: Vec<String> = self.proj.sample().selections.iter().filter_map(|s| s.best_scan().and_then(|sc| sc.map.clone())).collect();
-        // maps no longer shown (an older stitch, another sample) leave the memory: they piled up until it ran out
-        if self.maps.len() > wanted.len() || self.maps.keys().any(|k| !wanted.contains(k)) {
-            self.maps.retain(|k, _| wanted.contains(k));
-            self.map_raw.retain(|k, _| wanted.contains(k));
+        let sel_maps: std::collections::HashSet<String> = self.proj.sample().selections.iter().filter_map(|s| s.best_scan().and_then(|sc| sc.map.clone())).collect();
+        if self.maps.keys().any(|k| !sel_maps.contains(k)) || self.overviews.keys().any(|k| !sel_maps.contains(k)) {
+            self.maps.retain(|k, _| sel_maps.contains(k));
+            self.overviews.retain(|k, _| sel_maps.contains(k));
+            self.map_raw.retain(|k, _| sel_maps.contains(k));
+            self.map_size.retain(|k, _| sel_maps.contains(k));
         }
-        for m in wanted {
-            // one that could not be read is not tried again every frame (each try took the map's memory)
-            if self.maps.contains_key(&m) || self.loading.contains_key(&m) || self.map_failed.contains(&m) {
+        let full: std::collections::HashSet<String> = self.want_full.iter().chain(self.need.iter()).filter(|m| sel_maps.contains(*m)).cloned().collect();
+        for m in &full {
+            self.map_used.insert(m.clone(), self.frame_no);
+        }
+        // whole maps asked for first, then overviews
+        let mut reqs: Vec<(String, bool)> = full.iter().filter(|m| !self.maps.contains_key(*m)).map(|m| (m.clone(), true)).collect();
+        reqs.extend(sel_maps.iter().filter(|m| !self.overviews.contains_key(*m)).map(|m| (m.clone(), false)));
+        for (m, whole) in reqs {
+            if self.loading.len() >= 2 {
+                break;
+            }
+            if self.loading.contains_key(&m) || self.map_failed.contains(&m) {
                 continue;
             }
             self.loading.insert(m.clone(), ());
@@ -1027,19 +1237,46 @@ impl App {
             let tx = self.load_tx.clone();
             let wb = self.proj.wb;
             std::thread::spawn(move || {
-                let r = scan::load_map(&dir).map(|(mut img, a, _)| {
+                let r = (|| -> Result<Loaded, String> {
+                    let (w, h, raw, _, _) = scan::load_manifest(&dir)?;
+                    let small = scan::read_overview(&dir);
+                    if !whole {
+                        if let Some((mut o, k)) = small {
+                            o.balance(wb);
+                            return Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: None });
+                        }
+                    }
+                    let (mut img, _, _) = scan::load_map(&dir)?;
+                    let (mut o, k) = match small {
+                        Some(x) => x,
+                        None => {
+                            // made once, kept beside the map
+                            let (o, k) = scan::make_overview(&img);
+                            let _ = scan::write_overview(&dir, &o, k);
+                            (o, k)
+                        }
+                    };
+                    o.balance(wb);
                     img.balance(wb);
-                    (Arc::new(Pyramid::new(img)), a)
-                });
+                    Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: whole.then(|| Arc::new(Pyramid::new(img))) })
+                })();
                 let _ = tx.send((m, r));
             });
         }
         while let Ok((m, r)) = self.load_rx.try_recv() {
             self.loading.remove(&m);
             match r {
-                Ok((pyr, a)) => {
-                    self.map_raw.insert(m.clone(), a);
-                    self.maps.insert(m.clone(), Picture::new(&m, pyr, a));
+                Ok(l) => {
+                    self.map_raw.insert(m.clone(), l.raw);
+                    self.map_size.insert(m.clone(), l.size);
+                    let k = l.over.1;
+                    let a = l.raw.0;
+                    let over_place = geom::Affine([a[0] * k, a[1] * k, a[2], a[3] * k, a[4] * k, a[5]]);
+                    self.overviews.insert(m.clone(), (Picture::new(&format!("o:{m}"), l.over.0, over_place), k));
+                    if let Some(p) = l.full {
+                        self.map_used.insert(m.clone(), self.frame_no);
+                        self.maps.insert(m.clone(), Picture::new(&m, p, l.raw));
+                    }
                 }
                 Err(e) => {
                     self.message = format!("map {m}: {e}");
@@ -1047,6 +1284,31 @@ impl App {
                 }
             }
         }
+        // over the budget: the whole maps not needed now leave, the longest unused first
+        let bytes = |p: &Picture| p.size().0 as f64 * p.size().1 as f64 * 4.0;
+        let mut total: f64 = self.maps.values().map(bytes).sum();
+        if total > self.map_budget {
+            let mut idle: Vec<(u64, String)> = self.maps.keys().filter(|m| !full.contains(*m)).map(|m| (self.map_used.get(m).copied().unwrap_or(0), m.clone())).collect();
+            idle.sort();
+            for (_, m) in idle {
+                if total <= self.map_budget {
+                    break;
+                }
+                if let Some(p) = self.maps.remove(&m) {
+                    total -= bytes(&p);
+                }
+            }
+        }
+        self.want_full.clear();
+    }
+
+    /// Every map out of memory (another project, a new white balance): read again as needed.
+    pub fn forget_maps(&mut self) {
+        self.maps.clear();
+        self.overviews.clear();
+        self.map_raw.clear();
+        self.map_size.clear();
+        self.map_failed.clear();
     }
 
     /// Finished scans: record them in the project, load their maps; their frames go into the preview.
@@ -1153,6 +1415,7 @@ impl App {
                     s.fix = None;
                     s.aligned = false;
                     s.manual = false;
+                    self.align_failed.remove(&id);
                 }
                 let fresh = entry.map.is_some();
                 s.scans.push(entry);
@@ -1399,7 +1662,14 @@ impl App {
         if self.auto_sample != Some(self.proj.active) {
             // another sample (or the start): nothing changed, only what is looked at
             self.auto_sample = Some(self.proj.active);
-            self.cross_sigs = sigs;
+            if self.proj.sample().lattice.is_none() {
+                let _ = self.proj.sample_mut().refit();
+            }
+            self.align_failed.clear();
+            self.lattice_check = None;
+            self.lattice_check_key.clear();
+            self.cross_sigs = self.cross_signatures();
+            let _ = sigs;
             self.auto_since = None;
             // maps never placed (an old project, a scan finished while away) are placed once
             self.auto_align = self.proj.sample().selections.iter().any(|s| !s.aligned && !s.manual && s.best_scan().is_some());
@@ -1410,6 +1680,9 @@ impl App {
             for s in self.proj.sample_mut().selections.iter_mut().filter(|s| ids.contains(&s.id)) {
                 s.manual = false;
             }
+            for id in &ids {
+                self.align_failed.remove(id);
+            }
             self.cross_sigs = sigs;
             self.auto_since = Some(std::time::Instant::now());
         }
@@ -1419,9 +1692,9 @@ impl App {
             self.auto_align = true;
         }
         let working = self.jobs.iter().any(|j| !matches!(j.lock().unwrap().phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped));
-        if self.auto_align && !working && self.nudging.is_none() && self.loading.is_empty() && self.auto_since.is_none() {
-            self.auto_align = false;
-            self.align(false);
+        if self.auto_align && !working && self.nudging.is_none() && self.auto_since.is_none() {
+            // a step a frame (one map placed, or waiting for a map being read)
+            self.auto_align = self.align_step();
         }
     }
 
@@ -1817,8 +2090,12 @@ impl App {
             // the base's crosses carry the lattice: they stay on the stage, their place on the map changes
             if let Some(f) = fix {
                 let inv = f.inverse();
-                for c in self.proj.sample_mut().crosses.iter_mut().filter(|c| c.sel == Some(id)) {
-                    c.raw = Some(inv.apply(c.at));
+                let smp = self.proj.sample();
+                let active: Vec<bool> = smp.crosses.iter().map(|c| smp.cross_active(c)).collect();
+                for (c, on) in self.proj.sample_mut().crosses.iter_mut().zip(active) {
+                    if c.sel == Some(id) && on {
+                        c.raw = Some(inv.apply(c.at));
+                    }
                 }
             }
         } else {
@@ -1902,14 +2179,15 @@ impl App {
     pub fn start_export(&mut self) {
         // nothing half done goes out: stitches finished first, then every map aligned (crosses, overlaps)
         let stitching = self.jobs.iter().filter(|j| !matches!(j.lock().unwrap().phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped)).count();
-        if stitching > 0 || !self.loading.is_empty() {
-            self.message = "export waits: a scan, a stitch or a map still loading; press Export again when it is done".into();
+        // maps not placed yet are placed first (those placed, by Align or by hand, are not touched)
+        let unplaced = self.proj.sample().selections.iter().any(|s| s.export && s.best_scan().is_some() && !s.aligned && !s.manual && !self.align_failed.contains(&s.id));
+        if stitching > 0 || unplaced || self.auto_since.is_some() {
+            if unplaced {
+                self.auto_align = true;
+            }
+            self.message = "export waits: a scan or stitch is running, or maps are still being placed; press Export again in a moment".into();
             return;
         }
-        // maps not placed yet are placed now (those placed, by Align or by hand, are not touched)
-        self.auto_align = false;
-        self.auto_since = None;
-        self.align(false);
         let sample = self.proj.sample().clone();
         let Some(lat) = sample.lattice.clone() else {
             self.message = "mark at least 2 crosses first (Lattice tool)".into();
@@ -1928,22 +2206,19 @@ impl App {
         let mut skipped = vec![];
         // every ticked selection with a map: one layer each, all on the same lattice
         for s in sample.selections.iter().filter(|s| s.export) {
-            match self.map_of(s) {
-                // whole, not see-through: the drawing's layer transparency does that in AutoCAD. The rectangle
+            match s.best_scan().and_then(|b| b.map.clone()) {
+                // each map is read from the disk by the export itself, one at a time (they need not be in memory).
+                // Whole, not see-through: the drawing's layer transparency does that in AutoCAD. The rectangle
                 // where its map stands now (aligned, moved by hand)
-                Some((p, a)) => {
+                Some(m) => {
                     let c0 = s.rect.center();
                     let d = s.fix.map(|f| geom::sub(f.apply(c0), c0)).unwrap_or([0.0, 0.0]);
                     let r = geom::Rect { x0: s.rect.x0 + d[0], y0: s.rect.y0 + d[1], x1: s.rect.x1 + d[0], y1: s.rect.y1 + d[1] };
-                    items.push((s.name.clone(), s.color, r, p.pyr.clone(), a, 1.0f32))
+                    items.push((s.name.clone(), s.color, r, self.proj.path(&m), s.fix, 1.0f32))
                 }
-                None => skipped.push(match s.best_scan() {
-                    // a map, not loaded yet
-                    Some(_) => format!("{} (its map is still loading)", s.name),
-                    None => match s.scans.last() {
-                        Some(sc) => format!("{} (no stitched map: {})", s.name, if sc.note.is_empty() { "not stitched" } else { sc.note.as_str() }),
-                        None => format!("{} (not scanned)", s.name),
-                    },
+                None => skipped.push(match s.scans.last() {
+                    Some(sc) => format!("{} (no stitched map: {})", s.name, if sc.note.is_empty() { "not stitched" } else { sc.note.as_str() }),
+                    None => format!("{} (not scanned)", s.name),
                 }),
             }
         }
@@ -1964,6 +2239,7 @@ impl App {
         self.act("export", json!({"selections": names.join(", "), "dir": out.strip_prefix(&self.proj.folder).unwrap_or(&out).display().to_string()}));
         // the lab journal, with the Python that runs MStitch (it has matplotlib and reportlab)
         let (scale, zip_only) = (self.proj.scan.export_scale.clamp(1, 8) as f64, self.proj.scan.export_zip);
+        let wb = self.proj.wb;
         let journal = self.proj.scan.journal.then(|| {
             let parts = mstitch_setup::split(&self.proj.scan.mstitch);
             let py: Vec<String> = match parts.iter().position(|p| p == "-m") {
@@ -1975,9 +2251,13 @@ impl App {
         std::thread::spawn(move || {
             let r = (|| -> Result<PathBuf, String> {
                 let mut layers = vec![];
-                for (k, (name, color, rect, pyr, a, opacity)) in items.iter().enumerate() {
+                for (k, (name, color, rect, dir, fix, opacity)) in items.iter().enumerate() {
+                    st.lock().unwrap().stage = format!("reading {name}");
+                    let (mut img, raw, _) = scan::load_map(dir)?;
+                    img.balance(wb);
+                    let a = &fix.map(|f| raw.then(&f)).unwrap_or(raw);
                     st.lock().unwrap().stage = format!("cutting {name}");
-                    let src = export::Source { rect: *rect, map: pyr.base(), to_stage: *a, opacity: *opacity };
+                    let src = export::Source { rect: *rect, map: &img, to_stage: *a, opacity: *opacity };
                     let umpp = a.scale() * scale;
                     // every picture next to the drawing (a DWG saved there finds them), named by its selection
                     let sq = export::cut_named(&src, &lat, orient, umpp, &out, &format!("{}_", export::layer_name(name)), &mut |_, _| {})?;
@@ -2044,6 +2324,7 @@ pub fn now_text() -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame_no += 1;
+        let t0 = Instant::now();
         self.load_maps();
         self.poll_jobs();
         self.poll_calibration();
@@ -2081,14 +2362,19 @@ impl eframe::App for App {
             }
         }
         self.run_queue();
+        let t1 = Instant::now();
         panels::top(self, ui);
         panels::status(self, ui);
         panels::bottom(self, ui);
+        let t2 = Instant::now();
         panels::left(self, ui);
+        let t3 = Instant::now();
         if self.tool == Tool::Lattice {
             panels::right(self, ui);
         }
+        let t4 = Instant::now();
         let map_rect = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_gray(24))).show(ui, |ui| map::show(self, ui)).response.rect;
+        let t5 = Instant::now();
         panels::run_corner(self, ui.ctx(), map_rect);
         panels::settings(self, ui.ctx());
         panels::queue(self, ui.ctx());
@@ -2115,8 +2401,10 @@ impl eframe::App for App {
         };
         let folder = self.proj.folder.clone();
         self.clock.switch(&folder, tool);
-        if self.dirty {
+        // written at most once a second (a slider dragged, a map moved by hand: every frame is a change)
+        if self.dirty && self.saved_at.elapsed().as_secs_f64() >= 1.0 {
             self.dirty = false;
+            self.saved_at = Instant::now();
             self.proj.queue = self.queue.clone();
             self.proj.queue_paused = self.paused;
             self.proj.view = Some(self.view_json());
@@ -2126,6 +2414,20 @@ impl eframe::App for App {
         }
         if !self.jobs.is_empty() || !self.queue.is_empty() || self.calib.is_some() || self.export.as_ref().is_some_and(|e| e.lock().unwrap().result.is_none()) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if self.dirty || self.auto_align || !self.loading.is_empty() || self.auto_since.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(if self.auto_align { 30 } else { 250 }));
+        }
+        if let Some(p) = self.prof.as_mut() {
+            let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
+            p.add("work", ms(t0, t1));
+            p.add("bars", ms(t1, t2));
+            p.add("cards", ms(t2, t3));
+            p.add("lattice", ms(t3, t4));
+            p.add("map", ms(t4, t5));
+            p.add("windows+save", ms(t5, Instant::now()));
+            p.add("all", ms(t0, Instant::now()));
+            p.frame();
         }
     }
 

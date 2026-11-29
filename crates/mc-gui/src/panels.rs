@@ -133,7 +133,7 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                         match crate::project::Project::open(&f) {
                             Ok(p) => {
                                 app.proj = p;
-                                app.maps.clear();
+                                app.forget_maps();
                                 app.thumbs.clear();
                                 app.queue = app.proj.queue.clone();
                                 app.paused = app.proj.queue_paused || !app.proj.running.is_empty();
@@ -253,6 +253,15 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
             let n = app.proj.sample().selections.len();
             for k in 0..n {
                 let sid = app.proj.sample().selections[k].id;
+                // a card out of sight is not built, only its room kept (a hundred cards cost as much as a dozen)
+                if let Some(h) = app.card_h.get(&sid).copied() {
+                    let r = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
+                    if !ui.is_rect_visible(r) {
+                        ui.allocate_space(egui::vec2(ui.available_width(), h));
+                        ui.add_space(6.0);
+                        continue;
+                    }
+                }
                 let busy = app.jobs.iter().any(|j| j.lock().unwrap().selection == sid) || app.queue.iter().any(|t| t.selection == sid);
                 let sel_now = app.proj.sample().selections[k].clone();
                 let nq = app.frames_for(&sel_now, Mode::Quick);
@@ -263,7 +272,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 let focused = app.focus == Some(app.proj.sample().selections[k].id);
                 let mut changed = false;
                 let frame = egui::Frame::group(ui.style()).fill(if focused { Color32::from_gray(48) } else { Color32::TRANSPARENT });
-                frame.show(ui, |ui| {
+                let shown = frame.show(ui, |ui| {
                     // every card as wide as the panel
                     ui.set_min_width(ui.available_width());
                     let s = &mut app.proj.sample_mut().selections[k];
@@ -408,6 +417,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         });
                     });
                 });
+                app.card_h.insert(sid, shown.response.rect.height());
                 ui.add_space(6.0);
                 if changed {
                     app.changed();
@@ -533,7 +543,12 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         let edits = &mut app.label_edits;
         let s = app.proj.samples.get_mut(app.proj.active).unwrap();
         let design_n = s.design.as_ref().map(|d| (d.n[0], d.n[1]));
+        let active: Vec<bool> = s.crosses.iter().map(|c| s.cross_active(c)).collect();
         for (k, c) in s.crosses.iter_mut().enumerate() {
+            // crosses of a stitch not shown now wait with that stitch
+            if !active[k] {
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.label(format!("{}.", k + 1));
                 // numbers from 1, up to the drawing's last cross
@@ -624,6 +639,9 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         }
         if changed {
             app.changed();
+        }
+        if let (true, Some((t, ok))) = (app.proj.sample().lattice.is_some(), app.lattice_check.clone()) {
+            ui.label(RichText::new(t).size(11.0).color(if ok { Color32::from_rgb(120, 200, 140) } else { Color32::from_rgb(240, 170, 60) }));
         }
         if app.proj.sample().lattice.is_some() {
             ui.separator();

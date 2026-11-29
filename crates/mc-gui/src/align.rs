@@ -369,6 +369,55 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
         step = (step / 4.0).max(fine);
         m = 6;
     }
+    // under a pixel: the whole overlap once more (not only its middle), map b laid at quarter-pixel shifts round
+    // the place found, and a parabola through those (through whole-pixel shifts a sharp peak is not a parabola,
+    // and the estimate leaned by up to a quarter of a pixel)
+    {
+        let sp = fine.max(sz[0].max(sz[1]) / 260.0);
+        let (wx, wy) = ((sz[0] / sp).floor() as i64, (sz[1] / sp).floor() as i64);
+        if wx >= 8 && wy >= 8 {
+            let (x0, y0) = (ov.x0 + (sz[0] - wx as f64 * sp) / 2.0, ov.y0 + (sz[1] - wy as f64 * sp) / 2.0);
+            let mut av: Vec<Option<f32>> = (0..wy).flat_map(|j| (0..wx).map(move |i| (i, j))).map(|(i, j)| grey(a, pa, 0, [x0 + i as f64 * sp, y0 + j as f64 * sp])).collect();
+            highpass(&mut av, wx, wy);
+            let q = fine / 4.0;
+            let r = 3i64;
+            let mut grid = vec![-1.0f64; ((2 * r + 1) * (2 * r + 1)) as usize];
+            let (mut bx, mut by, mut bv_) = (0i64, 0i64, -2.0);
+            for ky in -r..=r {
+                for kx in -r..=r {
+                    let d = [t[0] + kx as f64 * q, t[1] + ky as f64 * q];
+                    let mut bv: Vec<Option<f32>> = (0..wy).flat_map(|j| (0..wx).map(move |i| (i, j))).map(|(i, j)| grey(b, pb, 0, [x0 + i as f64 * sp - d[0], y0 + j as f64 * sp - d[1]])).collect();
+                    highpass(&mut bv, wx, wy);
+                    let (mut n, mut sab, mut saa, mut sbb) = (0.0f64, 0.0, 0.0, 0.0);
+                    for (x, y) in av.iter().zip(&bv) {
+                        if let (Some(x), Some(y)) = (x, y) {
+                            let (x, y) = (*x as f64, *y as f64);
+                            n += 1.0;
+                            sab += x * y;
+                            saa += x * x;
+                            sbb += y * y;
+                        }
+                    }
+                    let v = if n > 0.3 * (wx * wy) as f64 && saa > 0.0 && sbb > 0.0 { sab / (saa * sbb).sqrt() } else { -1.0 };
+                    grid[((ky + r) * (2 * r + 1) + kx + r) as usize] = v;
+                    if v > bv_ {
+                        (bx, by, bv_) = (kx, ky, v);
+                    }
+                }
+            }
+            if bv_ > -1.0 {
+                let g = |kx: i64, ky: i64| grid[((ky + r) * (2 * r + 1) + kx + r) as usize];
+                let sub = |l: f64, c: f64, rr: f64| {
+                    let d = l - 2.0 * c + rr;
+                    if d < 0.0 && l > -1.0 && rr > -1.0 { (0.5 * (l - rr) / d).clamp(-0.5, 0.5) } else { 0.0 }
+                };
+                let fx = if bx.abs() < r { sub(g(bx - 1, by), bv_, g(bx + 1, by)) } else { 0.0 };
+                let fy = if by.abs() < r { sub(g(bx, by - 1), bv_, g(bx, by + 1)) } else { 0.0 };
+                t = [t[0] + (bx as f64 + fx) * q, t[1] + (by as f64 + fy) * q];
+                best_ncc = bv_;
+            }
+        }
+    }
     (geom::len(t) <= search_um * 1.5).then_some((t, best_ncc))
 }
 

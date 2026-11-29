@@ -147,6 +147,9 @@ pub struct Cross {
     /// where it is on that map as stitched (stage um before the map's correction): the cross goes with its map
     #[serde(default)]
     pub raw: Option<P2>,
+    /// the stitch (map folder) it was marked on: each stitch has its own crosses (None: old projects, any map)
+    #[serde(default)]
+    pub map: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,8 +244,16 @@ impl Sample {
 
     /// The base: the selection whose signed crosses carry the lattice. The one the lattice was first marked on
     /// while it has 2 signed crosses; else the one with most (2 at least); None: all crosses together.
+    /// A cross counts while the stitch it was marked on is the one shown for its selection.
+    pub fn cross_active(&self, c: &Cross) -> bool {
+        match (&c.map, c.sel) {
+            (Some(m), Some(id)) => self.selections.iter().find(|s| s.id == id).is_some_and(|s| s.best_scan().and_then(|b| b.map.as_ref()) == Some(m)),
+            _ => true,
+        }
+    }
+
     pub fn base_sel(&self) -> Option<u32> {
-        let count = |id: u32| self.crosses.iter().filter(|c| c.label.is_some() && c.sel == Some(id)).count();
+        let count = |id: u32| self.crosses.iter().filter(|c| c.label.is_some() && c.sel == Some(id) && self.cross_active(c)).count();
         if let Some(b) = self.lattice_sel {
             if count(b) >= 2 && self.selections.iter().any(|s| s.id == b) {
                 return Some(b);
@@ -262,7 +273,7 @@ impl Sample {
         if base.is_some() {
             self.lattice_sel = base;
         }
-        let mut marks: Vec<(P2, [i32; 2])> = self.crosses.iter().filter(|c| base.is_none() || c.sel.is_none() || c.sel == base).filter_map(|c| c.label.map(|l| (c.at, l))).collect();
+        let mut marks: Vec<(P2, [i32; 2])> = self.crosses.iter().filter(|c| self.cross_active(c) && (base.is_none() || c.sel.is_none() || c.sel == base)).filter_map(|c| c.label.map(|l| (c.at, l))).collect();
         if marks.len() < 2 {
             self.lattice = None;
             return Ok(());

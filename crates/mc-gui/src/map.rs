@@ -88,15 +88,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     // stitched maps: bottom of the list first, so the top of the list lies on top
     let sample = app.proj.sample().clone();
+    let vb = view.stage_box();
     // every map, whatever objective took it
     for s in sample.selections.iter().rev() {
         if let Some(m) = s.best_scan().and_then(|sc| sc.map.clone()) {
-            if let (Some(p), Some(raw)) = (app.maps.get_mut(&m), app.map_raw.get(&m)) {
-                // where the map stands: as stitched, then Align's correction
-                p.to_stage = s.fix.map(|f| raw.then(&f)).unwrap_or(*raw);
-                let a = (s.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-                p.tint = Color32::from_white_alpha(a);
-                missing |= p.draw(&ctx, &painter, &view, app.frame_no, &mut budget);
+            let (Some(raw), Some(&(w, h))) = (app.map_raw.get(&m).copied(), app.map_size.get(&m)) else { continue };
+            if s.opacity <= 0.004 {
+                continue;
+            }
+            // where the map stands: as stitched, then Align's correction
+            let place = s.fix.map(|f| raw.then(&f)).unwrap_or(raw);
+            // on the screen at all?
+            let c = [[0.0, 0.0], [w as f64, 0.0], [w as f64, h as f64], [0.0, h as f64]].map(|q| place.apply(q));
+            if c.iter().all(|q| q[0] < vb.0[0]) || c.iter().all(|q| q[0] > vb.1[0]) || c.iter().all(|q| q[1] < vb.0[1]) || c.iter().all(|q| q[1] > vb.1[1]) {
+                continue;
+            }
+            let tint = Color32::from_white_alpha((s.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+            // from afar its small copy does; closer (a pixel of the copy larger than a screen pixel) the whole
+            // map is asked for, and drawn once it is in memory
+            let k = app.overviews.get(&m).map(|o| o.1).unwrap_or(1.0);
+            let close = k * place.scale() * view.scale > 1.2;
+            if close || app.nudging == Some(s.id) {
+                app.want_full.insert(m.clone());
+            }
+            match (close, app.maps.get_mut(&m)) {
+                (true, Some(p)) => {
+                    p.to_stage = place;
+                    p.tint = tint;
+                    missing |= p.draw(&ctx, &painter, &view, app.frame_no, &mut budget);
+                }
+                _ => {
+                    if let Some((p, k)) = app.overviews.get_mut(&m) {
+                        let a = place.0;
+                        p.to_stage = geom::Affine([a[0] * *k, a[1] * *k, a[2], a[3] * *k, a[4] * *k, a[5]]);
+                        p.tint = tint;
+                        missing |= p.draw(&ctx, &painter, &view, app.frame_no, &mut budget);
+                    }
+                    missing |= close;
+                }
             }
         }
     }
@@ -121,7 +150,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(l) = &sample.lattice {
         lattice(&painter, &view, l, &sample);
     }
-    for c in &sample.crosses {
+    for c in sample.crosses.iter().filter(|c| sample.cross_active(c)) {
         let p = view.to_screen(c.at);
         painter.circle_stroke(p, 7.0, Stroke::new(2.0, Color32::from_rgb(255, 60, 60)));
         let (t, col) = match c.label {
@@ -263,6 +292,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for p in app.maps.values_mut() {
         p.evict(app.frame_no, 300);
     }
+    for (p, _) in app.overviews.values_mut() {
+        p.evict(app.frame_no, 300);
+    }
     if missing {
         ctx.request_repaint();
     }
@@ -281,7 +313,7 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
             return;
         }
         // one pixel as seen: a map pixel, or a screen pixel when zoomed out (a map pixel is then too small to see)
-        let px = app.proj.sample().selections.iter().find(|s| s.id == id).and_then(|s| app.map_of(s)).map(|(_, a)| a.scale()).unwrap_or(0.0);
+        let px = app.proj.sample().selections.iter().find(|s| s.id == id).and_then(|s| s.best_scan()).and_then(|b| b.map.as_ref()).and_then(|m| app.map_raw.get(m)).map(|a| a.scale()).unwrap_or(0.0);
         let px = px.max(1.0 / view.scale.max(1e-9));
         let step = px * if shift { 10.0 } else { 1.0 };
         for (k, dx, dy) in [(Act::Left, -1.0, 0.0), (Act::Right, 1.0, 0.0), (Act::Up, 0.0, -1.0), (Act::Down, 0.0, 1.0)] {
@@ -530,10 +562,21 @@ fn add_cross(app: &mut App, at: P2) {
     let design = sample.design.is_some();
     let mut p = at;
     let mut refined = false;
-    let mut on: Option<(u32, Option<geom::Affine>)> = None;
+    let mut on: Option<(u32, Option<geom::Affine>, String)> = None;
     for s in sample.selections.iter().filter(|s| s.opacity > 0.02) {
-        // the map where it is drawn now (its correction included)
-        let Some((pic, place)) = app.map_of(s) else { continue };
+        // the map where it is drawn now (its correction included); one seen only from afar is read first
+        let Some(mname) = s.best_scan().and_then(|b| b.map.clone()) else { continue };
+        let Some((pic, place)) = app.map_of(s) else {
+            if let (Some(raw), Some(&(w, h))) = (app.map_raw.get(&mname), app.map_size.get(&mname)) {
+                let uv = s.fix.map(|f| raw.then(&f)).unwrap_or(*raw).inverse().apply(at);
+                if uv[0] >= 0.0 && uv[1] >= 0.0 && uv[0] < w as f64 && uv[1] < h as f64 {
+                    app.want_full.insert(mname);
+                    app.message = "zoom in on the cross first (the map is shown coarsely from this far): then click it".into();
+                    return;
+                }
+            }
+            continue;
+        };
         let uv = place.inverse().apply(at);
         let (w, h) = pic.size();
         if uv[0] < 0.0 || uv[1] < 0.0 || uv[0] >= w as f64 || uv[1] >= h as f64 || pic.pyr.base().sample(uv[0], uv[1]).is_none() {
@@ -546,16 +589,16 @@ fn add_cross(app: &mut App, at: P2) {
             p = place.apply([u, v]);
             refined = true;
         }
-        on = Some((s.id, s.fix));
+        on = Some((s.id, s.fix, mname));
         break;
     }
     let s = app.proj.sample_mut();
     // the first map crosses are marked on is the base: the lattice belongs to it
     if s.lattice_sel.is_none_or(|id| !s.selections.iter().any(|x| x.id == id)) {
-        s.lattice_sel = on.map(|o| o.0);
+        s.lattice_sel = on.as_ref().map(|o| o.0);
     }
-    let raw = on.map(|(_, fix)| fix.map(|f| f.inverse().apply(p)).unwrap_or(p));
-    s.crosses.push(crate::project::Cross { at: p, label: None, sel: on.map(|o| o.0), raw });
+    let raw = on.as_ref().map(|(_, fix, _)| fix.map(|f| f.inverse().apply(p)).unwrap_or(p));
+    s.crosses.push(crate::project::Cross { at: p, label: None, sel: on.as_ref().map(|o| o.0), raw, map: on.map(|o| o.2) });
     let _ = s.refit();
     // its numbers typed right away: X, Y and Enter
     app.cross_focus = Some(s.crosses.len() - 1);

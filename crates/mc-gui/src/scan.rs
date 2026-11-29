@@ -449,8 +449,8 @@ pub fn check(map: &Path) -> Option<String> {
     Some(format!("check the stitch: {} of {} frames apart from the rest, worst {}", bad.len(), rows.len(), worst.join("; ")))
 }
 
-/// A stitched map from MStitch's folder: the picture and its pixel -> stage mapping.
-pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
+/// A map's size and placement from its manifest, without its pixels: (w, h, map pixel -> stage, um per px).
+pub fn load_manifest(dir: &Path) -> Result<(usize, usize, Affine, f64, Value), String> {
     let m: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).map_err(|e| format!("{}: {e}", dir.display()))?)
         .map_err(|e| e.to_string())?;
     let size = &m["size"];
@@ -467,6 +467,13 @@ pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
     // MStitch counts a pixel at its centre (pixel k is at k, the frame centre at (w-1)/2); here a pixel covers
     // [k, k+1), its centre is k + 1/2: half a pixel back before MStitch's matrix
     let to_stage = Affine([r0[0], r0[1], r0[2] - 0.5 * (r0[0] + r0[1]), r1[0], r1[1], r1[2] - 0.5 * (r1[0] + r1[1])]);
+    let umpp = m["um_per_px"].as_f64().unwrap_or(to_stage.scale());
+    Ok((w, h, to_stage, umpp, m))
+}
+
+/// The whole map (manifest.json + tiles): every pixel, in memory.
+pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
+    let (w, h, to_stage, umpp, m) = load_manifest(dir)?;
     // more than the memory holds would close the program without a word
     if w.saturating_mul(h) > 600_000_000 {
         return Err(format!("the map is too large to show ({w} x {h} px): scan the area as several smaller selections"));
@@ -484,8 +491,47 @@ pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
     // grown by 2 px where no frame reached: next to another map (or along this one's ragged edge) no gap of a
     // fraction of a pixel shows as a dark line
     img.bleed(2);
-    let umpp = m["um_per_px"].as_f64().unwrap_or(to_stage.scale());
     Ok((img, to_stage, umpp))
+}
+
+/// A map's small copy (the longer side 1024 px at most), kept beside it as overview.png: what is shown while the
+/// whole sample is on the screen, so that a hundred maps need not be in memory whole. `k`: map pixels per pixel
+/// of it.
+pub const OVERVIEW: usize = 1024;
+
+pub fn make_overview(base: &Rgb) -> (Rgb, f64) {
+    let mut k = 1.0;
+    if base.w.max(base.h) <= OVERVIEW {
+        return (base.clone(), k);
+    }
+    let mut cur = base.half();
+    k *= 2.0;
+    while cur.w.max(cur.h) > OVERVIEW {
+        cur = cur.half();
+        k *= 2.0;
+    }
+    (cur, k)
+}
+
+pub fn write_overview(dir: &Path, over: &Rgb, k: f64) -> Result<(), String> {
+    let mut rgba = Vec::with_capacity(over.w * over.h * 4);
+    for p in over.px.chunks_exact(3) {
+        rgba.extend_from_slice(&[p[0], p[1], p[2], if p == [0, 0, 0] { 0 } else { 255 }]);
+    }
+    let tmp = dir.join("overview.tmp.png");
+    pixels::write_png_rgba(&tmp, over.w, over.h, &rgba)?;
+    std::fs::rename(&tmp, dir.join("overview.png")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("overview.json"), json!({"k": k}).to_string()).map_err(|e| e.to_string())
+}
+
+/// The overview, if it was made already (and is not older than the manifest).
+pub fn read_overview(dir: &Path) -> Option<(Rgb, f64)> {
+    let k = serde_json::from_slice::<Value>(&std::fs::read(dir.join("overview.json")).ok()?).ok()?["k"].as_f64()?;
+    let age = |f: &str| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok();
+    if age("overview.png")? < age("manifest.json")? {
+        return None;
+    }
+    Some((pixels::read_png(&dir.join("overview.png")).ok()?, k))
 }
 
 #[cfg(test)]
@@ -582,7 +628,7 @@ mod e2e {
                 let e = ((p[0] - x).powi(2) + (p[1] - y).powi(2)).sqrt();
                 println!("  cross ({x}, {y}): found ({:.3}, {:.3}) um, off by {e:.3} um", p[0], p[1]);
                 worst = worst.max(e);
-                marks.push(Cross { at: p, label: Some([(x / 100.0) as i32, (y / 100.0) as i32]), sel: None, raw: None });
+                marks.push(Cross { at: p, label: Some([(x / 100.0) as i32, (y / 100.0) as i32]), sel: None, raw: None, map: None });
             }
             assert!(worst < 0.2, "crosses off by {worst} um");
             proj.sample_mut().selections[0].scans.push(Scan { variant: None, mode, frames: format!("scans/{}/frames", mode.name()), map: Some(format!("scans/{}/map", mode.name())), n_frames: n, when: "e2e".into(), note: String::new() });
@@ -740,7 +786,7 @@ mod e2e_lens {
             let t = node(i as f64, j as f64);
             let uv = a0.inverse().apply([t[0] + 1.5, t[1] - 1.0]);
             let (u, v) = crate::cross::refine(m0, uv[0], uv[1], (20.0 / a0.scale()) as usize).expect("cross");
-            crosses.push(Cross { at: a0.apply([u, v]), label: Some([i, j]), sel: None, raw: None });
+            crosses.push(Cross { at: a0.apply([u, v]), label: Some([i, j]), sel: None, raw: None, map: None });
         }
         proj.sample_mut().crosses = crosses;
         proj.sample_mut().refit().unwrap();

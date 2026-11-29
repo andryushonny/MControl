@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.48
+Speed and memory (measured on a project of 3 samples with 100 selections each)
+- Every map has a small copy (overview.png beside it, made once) that is shown from afar; the whole map is in memory only while it is looked at closely or Align works on it, two read at a time, the least recently used leaving above a budget (MC_MAP_MB, 2500 MB). 100 maps: about 0.8 GB instead of all of them whole.
+- Cards out of sight are not built: 100 selections cost 0.3 ms a frame (were 4.4 ms). An idle frame with 100 maps: about 1 ms.
+- The project file is written at most once a second (it was written on every frame of a dragged slider or a moved map).
+- Export reads each map from the disk itself, one at a time.
+- MC_PROFILE=1 prints where a frame's time goes.
+
+Placing maps
+- A step a frame, one map a step: nothing freezes, and a hundred unplaced maps are placed in turn.
+- A new map is first laid onto what the camera sees now (the live picture, if the camera stands on it), then onto the placed maps it overlaps: up to three of them, their shifts averaged (one neighbour alone passed its error down the chain). Under a pixel by quarter-pixel shifts over the whole overlap. In the test (100 maps, each put 0 to 4 um off): every map placed, median error 0.04 um, worst 0.08 um at 0.22 um per pixel.
+- Each stitch has its own crosses: a cross belongs to the map it was marked on. On a new stitch of the selection its crosses are looked for again and kept as that stitch's own; picking an older stitch brings its crosses back.
+- Lattice panel: a check of the lattice against the base map (how many crosses are found where the lattice puts them, how far off, the scatter).
+
 ## 0.6.47
 Stability
 - Crashes found and closed: a map's coarse level could ask for a tile that does not exist (an empty texture closed the program while zooming); maps no longer shown (older stitches) stayed in memory until it ran out; a map that could not be read was read again every frame. A map too large for the memory is refused with a message. Any crash now leaves a note in MControl/crash.log in the home folder.
