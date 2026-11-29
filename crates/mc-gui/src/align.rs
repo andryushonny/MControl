@@ -15,6 +15,7 @@ pub struct Aligned {
     /// what is left after the correction, um
     pub rms_um: f64,
     /// how far the correction moves the selection's centre, um
+    #[allow(dead_code)]
     pub moved_um: f64,
 }
 
@@ -102,6 +103,11 @@ pub fn similarity_pub(ps: &[(P2, P2)]) -> Affine {
 }
 
 /// Shift and turn (no scale) taking the first points onto the second, least squares.
+/// Shift and turn (no scale) taking the first points onto the second, least squares.
+pub fn rigid(ps: &[(P2, P2)]) -> Affine {
+    rigid_fit(ps)
+}
+
 fn rigid_fit(ps: &[(P2, P2)]) -> Affine {
     let s = similarity(ps);
     let [p, mq, _, q, _, _] = s.0;
@@ -233,7 +239,8 @@ mod tests {
 /// to the finer map's pixel (and a parabola under it). Only a shift: nothing is stretched, every distance kept.
 /// None when the overlap shows nothing to match (a correlation under 0.5) or is too small.
 pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::picture::Pyramid, pb: &Affine, ov: &Rect, search_um: f64) -> Option<(P2, f64)> {
-    let fine = pa.scale().min(pb.scale());
+    // down to the coarser map's pixel (the finer one shows nothing the other could be matched to)
+    let fine = pa.scale().max(pb.scale());
     let sz = ov.size();
     if sz[0] < 20.0 * fine || sz[1] < 20.0 * fine {
         return None;
@@ -251,11 +258,39 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
         let d = (1u64 << k) as f64;
         p.levels[k].sample(uv[0] / d, uv[1] / d).map(|c| (c[0] as f32 + c[1] as f32 + c[2] as f32) / 3.0)
     };
-    const N: usize = 140;
+    // the slow part of a picture (uneven light, a frame's shade) out: what is matched is what lies on the
+    // sample, not how it was lit. A box mean over the valid samples, subtracted.
+    let highpass = |v: &mut Vec<Option<f32>>, w: i64, h: i64| {
+        let r = (w.min(h) / 8).clamp(3, 24);
+        let (mut s, mut c) = (vec![0f64; ((w + 1) * (h + 1)) as usize], vec![0f64; ((w + 1) * (h + 1)) as usize]);
+        for y in 0..h {
+            let (mut rs, mut rc) = (0f64, 0f64);
+            for x in 0..w {
+                if let Some(q) = v[(y * w + x) as usize] {
+                    rs += q as f64;
+                    rc += 1.0;
+                }
+                s[((y + 1) * (w + 1) + x + 1) as usize] = s[(y * (w + 1) + x + 1) as usize] + rs;
+                c[((y + 1) * (w + 1) + x + 1) as usize] = c[(y * (w + 1) + x + 1) as usize] + rc;
+            }
+        }
+        let boxed = |a: &Vec<f64>, x0: i64, y0: i64, x1: i64, y1: i64| a[(y1 * (w + 1) + x1) as usize] - a[(y0 * (w + 1) + x1) as usize] - a[(y1 * (w + 1) + x0) as usize] + a[(y0 * (w + 1) + x0) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                if let Some(q) = v[(y * w + x) as usize].as_mut() {
+                    let (x0, y0, x1, y1) = ((x - r).max(0), (y - r).max(0), (x + r + 1).min(w), (y + r + 1).min(h));
+                    let n = boxed(&c, x0, y0, x1, y1).max(1.0);
+                    *q -= (boxed(&s, x0, y0, x1, y1) / n) as f32;
+                }
+            }
+        }
+    };
+    const N: usize = 200;
     let mut t: P2 = [0.0, 0.0];
-    let mut step = (search_um / 12.0).max(sz[0].max(sz[1]) / N as f64).max(fine);
+    let mut step = (search_um / 24.0).max(sz[0].max(sz[1]) / N as f64).max(fine);
     let mut m: i64 = (search_um / step).ceil() as i64;
     let mut best_ncc;
+    let mut first = true;
     loop {
         // the window: the overlap, or its middle when the step is fine
         let c = ov.center();
@@ -266,10 +301,12 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
         let x0 = c[0] - wx as f64 * step / 2.0;
         let y0 = c[1] - wy as f64 * step / 2.0;
         let (ka, kb) = (level(a, pa, step), level(b, pb, step));
-        let av: Vec<Option<f32>> = (0..wy).flat_map(|j| (0..wx).map(move |i| (i, j))).map(|(i, j)| grey(a, pa, ka, [x0 + i as f64 * step, y0 + j as f64 * step])).collect();
+        let mut av: Vec<Option<f32>> = (0..wy).flat_map(|j| (0..wx).map(move |i| (i, j))).map(|(i, j)| grey(a, pa, ka, [x0 + i as f64 * step, y0 + j as f64 * step])).collect();
         let (bw, bh) = (wx + 2 * m, wy + 2 * m);
         // b around, shifted by the shift so far: b(q - t - k step) = bv[i - kx, j - ky]
-        let bv: Vec<Option<f32>> = (0..bh).flat_map(|j| (0..bw).map(move |i| (i, j))).map(|(i, j)| grey(b, pb, kb, [x0 - t[0] + (i - m) as f64 * step, y0 - t[1] + (j - m) as f64 * step])).collect();
+        let mut bv: Vec<Option<f32>> = (0..bh).flat_map(|j| (0..bw).map(move |i| (i, j))).map(|(i, j)| grey(b, pb, kb, [x0 - t[0] + (i - m) as f64 * step, y0 - t[1] + (j - m) as f64 * step])).collect();
+        highpass(&mut av, wx, wy);
+        highpass(&mut bv, bw, bh);
         let ncc = |kx: i64, ky: i64| -> f64 {
             let (mut n, mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0);
             for j in 0..wy {
@@ -304,7 +341,16 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
                 }
             }
         }
-        if bv_ < 0.5 {
+        // a real match stands out of the other shifts (the first, wide look) and is not weak
+        if first {
+            let ok: Vec<f64> = grid.iter().copied().filter(|v| *v > -1.0).collect();
+            let mean = ok.iter().sum::<f64>() / ok.len().max(1) as f64;
+            let sd = (ok.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / ok.len().max(1) as f64).sqrt();
+            if bv_ < 0.25 || (ok.len() > 20 && bv_ < mean + 4.0 * sd) {
+                return None;
+            }
+            first = false;
+        } else if bv_ < 0.2 {
             return None;
         }
         let g = |kx: i64, ky: i64| grid[((ky + m) * (2 * m + 1) + kx + m) as usize];
@@ -330,35 +376,60 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
 mod overlap_tests {
     use super::*;
     use crate::picture::Pyramid;
+
+    /// A substrate with a few crystals (bright bars), unevenly lit, noisy; `shade` and `seed` differ per map.
+    fn map(w: usize, h: usize, umpp: f64, origin: P2, shade: f64, seed: u32, crystals: bool) -> Pyramid {
+        let mut sd = seed;
+        let mut rnd = move || {
+            sd = sd.wrapping_mul(1664525).wrapping_add(1013904223);
+            (sd >> 8) as f64 / (1u32 << 24) as f64 - 0.5
+        };
+        let bars: [(f64, f64, f64, f64); 7] = [(60.0, 50.0, 14.0, 3.0), (140.0, 90.0, 4.0, 18.0), (200.0, 40.0, 10.0, 10.0), (90.0, 150.0, 22.0, 4.0), (240.0, 170.0, 5.0, 12.0), (310.0, 120.0, 9.0, 3.0), (180.0, 220.0, 3.0, 9.0)];
+        let mut r = crate::pixels::Rgb::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = (origin[0] + (x as f64 + 0.5) * umpp, origin[1] + (y as f64 + 0.5) * umpp);
+                let mut v = 150.0 + shade * (x as f64 / w as f64 - 0.5) * 30.0 + 4.0 * rnd();
+                if crystals {
+                    for (bx, by, bw, bh) in bars {
+                        if (sx - bx).abs() < bw && (sy - by).abs() < bh {
+                            v += 45.0;
+                        }
+                    }
+                }
+                let g = v.round().clamp(1.0, 255.0) as u8;
+                let k = (y * w + x) * 3;
+                r.px[k..k + 3].copy_from_slice(&[g; 3]);
+            }
+        }
+        Pyramid::new(r)
+    }
+
     #[test]
     fn finds_shift() {
-        // a smooth random texture, 0.5 um per px; b is the same place shifted by (7.3, -4.6) um
-        let (w, h) = (900usize, 700usize);
-        let f = |x: f64, y: f64| -> u8 {
-            let v = (x * 0.05).sin() * (y * 0.043).cos() + (x * 0.017 + y * 0.029).sin() + ((x * 0.11).sin() * (y * 0.09).sin()) * 0.5;
-            (128.0 + 50.0 * v) as u8
-        };
-        let mk = |dx: f64, dy: f64| {
-            let mut r = crate::pixels::Rgb::new(w, h);
-            for y in 0..h {
-                for x in 0..w {
-                    let g = f(x as f64 + dx, y as f64 + dy).max(1);
-                    let k = (y * w + x) * 3;
-                    r.px[k] = g;
-                    r.px[k + 1] = g;
-                    r.px[k + 2] = g;
-                }
-            }
-            Pyramid::new(r)
-        };
-        let a = mk(0.0, 0.0);
-        let b = mk(0.0, 0.0);
+        // map a: 0.5 um/px from (0, 0); map b: the same place, 0.4 um/px, lit the other way, with its own noise,
+        // and placed wrongly by (7.3, -4.6) um
+        let a = map(800, 600, 0.5, [0.0, 0.0], 1.0, 1, true);
+        let b = map(900, 700, 0.4, [20.0, 10.0], -1.0, 2, true);
         let pa = Affine([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
-        // b placed wrongly: its content shows (7.3, -4.6) um off where it is
-        let pb = Affine([0.5, 0.0, -7.3, 0.0, 0.5, 4.6]);
-        let ov = Rect { x0: 20.0, y0: 20.0, x1: 400.0, y1: 320.0 };
-        let (t, ncc) = overlap_shift(&a, &pa, &b, &pb, &ov, 40.0).expect("found");
+        let pb = Affine([0.4, 0.0, 20.0 - 7.3, 0.0, 0.4, 10.0 + 4.6]);
+        let ov = Rect { x0: 20.0, y0: 15.0, x1: 370.0, y1: 280.0 };
+        let (t, ncc) = overlap_shift(&a, &pa, &b, &pb, &ov, 30.0).expect("found");
         println!("{t:?} {ncc}");
-        assert!((t[0] - 7.3).abs() < 0.15 && (t[1] + 4.6).abs() < 0.15, "{t:?}");
+        assert!((t[0] - 7.3).abs() < 0.2 && (t[1] + 4.6).abs() < 0.2, "{t:?}");
+        // once placed right, it stays: no shift worth speaking of
+        let pb2 = Affine([0.4, 0.0, 20.0, 0.0, 0.4, 10.0]);
+        let (t2, _) = overlap_shift(&a, &pa, &b, &pb2, &ov, 30.0).expect("found");
+        assert!(geom::len(t2) < 0.2, "{t2:?}");
+    }
+
+    #[test]
+    fn bare_substrate_matches_nothing() {
+        let a = map(800, 600, 0.5, [0.0, 0.0], 1.0, 3, false);
+        let b = map(900, 700, 0.4, [20.0, 10.0], -1.0, 4, false);
+        let pa = Affine([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
+        let pb = Affine([0.4, 0.0, 20.0, 0.0, 0.4, 10.0]);
+        let ov = Rect { x0: 20.0, y0: 15.0, x1: 370.0, y1: 280.0 };
+        assert!(overlap_shift(&a, &pa, &b, &pb, &ov, 30.0).is_none());
     }
 }

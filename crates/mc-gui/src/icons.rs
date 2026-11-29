@@ -12,6 +12,7 @@ pub enum Icon {
     Close,
     Bin,
     Note,
+    Pencil,
 }
 
 /// Paint `icon` into `r` with colour `c`.
@@ -50,6 +51,13 @@ pub fn paint(ui: &Ui, icon: Icon, r: Rect, c: Color32) {
             p.rect_stroke(body, 2.0, st, egui::StrokeKind::Middle);
             p.line_segment([Pos2::new(body.left() - s * 0.08, body.top() - s * 0.06), Pos2::new(body.right() + s * 0.08, body.top() - s * 0.06)], st);
             p.line_segment([Pos2::new(ctr.x - s * 0.08, body.top() - s * 0.14), Pos2::new(ctr.x + s * 0.08, body.top() - s * 0.14)], st);
+        }
+        Icon::Pencil => {
+            // a pencil from bottom left (its tip) to top right
+            let (a, b) = (ctr + Vec2::new(-s * 0.28, s * 0.28), ctr + Vec2::new(s * 0.26, -s * 0.26));
+            p.line_segment([a + Vec2::new(s * 0.1, -s * 0.1), b], Stroke::new(st.width * 2.2, c));
+            p.add(Shape::convex_polygon(vec![a, a + Vec2::new(s * 0.16, -s * 0.04), a + Vec2::new(s * 0.04, -s * 0.16)], c, Stroke::NONE));
+            p.line_segment([a + Vec2::new(-s * 0.02, s * 0.1), a + Vec2::new(s * 0.4, s * 0.1)], Stroke::new(st.width * 0.7, c));
         }
         Icon::Note => {
             // a page with lines, a pencil across it

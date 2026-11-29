@@ -128,6 +128,8 @@ pub struct Job {
     pub log: Vec<String>,
     /// what looks wrong in the stitch (frames MStitch placed far from the others)
     pub warning: Option<String>,
+    /// the scan paused itself and asks the operator this
+    pub ask: Option<String>,
     /// how long the scanning took (set when it ended)
     pub scan_s: Option<f64>,
     /// when stitching began
@@ -182,6 +184,7 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
         pause: false,
         log: vec![],
         warning: None,
+        ask: None,
         scan_s: None,
         stitch_at: None,
     }));
@@ -226,6 +229,7 @@ pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, ma
         pause: false,
         log: vec![],
         warning: None,
+        ask: None,
         scan_s: Some(0.0),
         stitch_at: Some(Instant::now()),
     }));
@@ -272,7 +276,25 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
                     // focus points set by hand: the search window goes with them
                     focus.center = Some(z);
                 }
-                let shot = focus.shot(link, p[0], p[1], z, &|| job.lock().unwrap().stop)?;
+                let mut shot = focus.shot(link, p[0], p[1], z, &|| job.lock().unwrap().stop)?;
+                // focus at the edge of the whole range: the operator is asked (the scan waits), then this frame
+                // again from where they left z
+                if shot.blurred && s.focus.ask {
+                    {
+                        let mut jb = job.lock().unwrap();
+                        jb.pause = true;
+                        jb.ask = Some(format!("focus not found within the range at ({:.0}, {:.0}) um: focus by hand (. and , keys), then Play; or widen the range in Settings", p[0], p[1]));
+                    }
+                    while job.lock().unwrap().pause && !job.lock().unwrap().stop {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    if job.lock().unwrap().stop {
+                        return Err("stopped".into());
+                    }
+                    let zh = link.stage_pos().map(|q| q[2]).unwrap_or(shot.z);
+                    focus.center = Some(zh);
+                    shot = focus.shot(link, p[0], p[1], zh, &|| job.lock().unwrap().stop)?;
+                }
                 let f = shot.frame.clone();
                 if shot.probes > 0 {
                     job.lock().unwrap().log.push(format!("focus at ({:.0}, {:.0}): z {:.1} um after {} frames, sharpness {:.2}", p[0], p[1], shot.z, shot.probes, shot.sharpness));
@@ -411,7 +433,10 @@ pub fn check(map: &Path) -> Option<String> {
         let off = ((num(r, dx) - mx).powi(2) + (num(r, dy) - my).powi(2)).sqrt();
         // MStitch writes None (or nothing) when a frame needs no second shot
         let flagged = rs.and_then(|i| r.get(i)).is_some_and(|v| !matches!(v.trim(), "" | "None" | "False" | "false" | "0" | "{}" | "[]"));
-        if off > 2.0 || flagged {
+        // a frame with nothing to match (bare substrate) is marked by MStitch too, but it sits where the stage
+        // had it, which is right: only frames really apart from the others are worth a word
+        let _ = flagged;
+        if off > 2.0 {
             bad.push((off, format!("({:.0}, {:.0}) um {off:.1} um off", num(r, ix), num(r, iy))));
         }
     }
@@ -433,12 +458,19 @@ pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
     let a = &m["stage_from_px"];
     let row = |r: usize| -> Result<[f64; 3], String> {
         let v: Vec<f64> = a[r].as_array().ok_or("manifest: stage_from_px")?.iter().filter_map(|x| x.as_f64()).collect();
+        if v.len() < 3 {
+            return Err("manifest: stage_from_px".into());
+        }
         Ok([v[0], v[1], v[2]])
     };
     let (r0, r1) = (row(0)?, row(1)?);
     // MStitch counts a pixel at its centre (pixel k is at k, the frame centre at (w-1)/2); here a pixel covers
     // [k, k+1), its centre is k + 1/2: half a pixel back before MStitch's matrix
     let to_stage = Affine([r0[0], r0[1], r0[2] - 0.5 * (r0[0] + r0[1]), r1[0], r1[1], r1[2] - 0.5 * (r1[0] + r1[1])]);
+    // more than the memory holds would close the program without a word
+    if w.saturating_mul(h) > 600_000_000 {
+        return Err(format!("the map is too large to show ({w} x {h} px): scan the area as several smaller selections"));
+    }
     let mut img = Rgb::new(w, h);
     for t in m["tiles"].as_array().ok_or("manifest: tiles")? {
         let tile = pixels::read_png(&dir.join(t["file"].as_str().unwrap_or("")))?;
@@ -519,7 +551,7 @@ mod e2e {
         let id = proj.add_selection(rect);
         let mut result: Option<(Rgb, Affine, f64, Vec<Cross>)> = None;
         for mode in [Mode::Quick, Mode::Quality] {
-            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0, marks: vec![] }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0 };
             let base = out.join("scans").join(mode.name());
             let t1 = Instant::now();
             let job = start(link.clone(), id, mode, rect, s, base.join("frames"), base.join("map"));
@@ -550,7 +582,7 @@ mod e2e {
                 let e = ((p[0] - x).powi(2) + (p[1] - y).powi(2)).sqrt();
                 println!("  cross ({x}, {y}): found ({:.3}, {:.3}) um, off by {e:.3} um", p[0], p[1]);
                 worst = worst.max(e);
-                marks.push(Cross { at: p, label: Some([(x / 100.0) as i32, (y / 100.0) as i32]) });
+                marks.push(Cross { at: p, label: Some([(x / 100.0) as i32, (y / 100.0) as i32]), sel: None, raw: None });
             }
             assert!(worst < 0.2, "crosses off by {worst} um");
             proj.sample_mut().selections[0].scans.push(Scan { variant: None, mode, frames: format!("scans/{}/frames", mode.name()), map: Some(format!("scans/{}/map", mode.name())), n_frames: n, when: "e2e".into(), note: String::new() });
@@ -683,7 +715,7 @@ mod e2e_lens {
             let id = proj.add_selection(*r);
             let mut ok = None;
             for attempt in 0..4 {
-                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0, marks: vec![] }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0 };
                 let base = out.join(format!("scans/s{n}_{attempt}"));
                 let job = start(link.clone(), id, Mode::Quick, *r, s, base.join("frames"), base.join("map"));
                 match wait_scan(&job) {
@@ -708,7 +740,7 @@ mod e2e_lens {
             let t = node(i as f64, j as f64);
             let uv = a0.inverse().apply([t[0] + 1.5, t[1] - 1.0]);
             let (u, v) = crate::cross::refine(m0, uv[0], uv[1], (20.0 / a0.scale()) as usize).expect("cross");
-            crosses.push(Cross { at: a0.apply([u, v]), label: Some([i, j]) });
+            crosses.push(Cross { at: a0.apply([u, v]), label: Some([i, j]), sel: None, raw: None });
         }
         proj.sample_mut().crosses = crosses;
         proj.sample_mut().refit().unwrap();
@@ -774,7 +806,7 @@ mod e2e_focus {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let optics = Optics::guess("sim", 0.22, [1296, 972]);
         let rect = Rect::from_corners([0.0, 0.0], [600.0, 400.0], 5.556);
-        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, dof_um: 9.0, marks: vec![] }, surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0 };
+        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0 };
         let job = start(link.clone(), 1, Mode::Quick, rect, s, out.join("scan/frames"), out.join("scan/map"));
         loop {
             let j = job.lock().unwrap();

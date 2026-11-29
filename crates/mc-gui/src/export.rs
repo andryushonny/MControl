@@ -144,77 +144,13 @@ pub fn cut_named(src: &Source, l: &Lattice, o: Orient, um_per_px: f64, dir: &Pat
     let pad = BLEED.max((o.pad_um.max(0.0) / um_per_px).round() as usize);
     let (bx, by) = (nx + 2 * pad, ny + 2 * pad);
     let mut rgba = vec![0u8; bx * by * 4];
-    // every cell between its four crosses as they really are on the map: a cross found near its lattice place
-    // is where the square's corner goes, so in the drawing each cross lands exactly on its place (a corner not
-    // found: its lattice place, moved as the found ones are)
-    let p = l.pitch();
-    // the drawing's crosses: a small radius, so the numbers next to each are not taken for it
-    let radius_um = if o.design.is_some() { 6.5 } else { (0.3 * p[0].min(p[1])).min(25.0) };
-    let r_px = (radius_um / src.to_stage.scale()).round().max(6.0) as usize;
-    // the crosses found from where the lattice puts them, growing outwards: one not found where the lattice says
-    // is looked for again where its found neighbours say (the lattice may be off far from its crosses by more
-    // than the small radius)
-    let mut nodes: Vec<[i32; 2]> = vec![];
-    for c in &cells {
-        for d in [[0, 0], [1, 0], [0, 1], [1, 1]] {
-            let n = [c[0] + d[0], c[1] + d[1]];
-            if !nodes.contains(&n) {
-                nodes.push(n);
-            }
-        }
-    }
-    let mut found: std::collections::HashMap<[i32; 2], Option<P2>> = std::collections::HashMap::new();
-    let look = |near: P2| -> Option<P2> {
-        if !src.rect.contains(near) {
-            return None;
-        }
-        let uv = inv.apply(near);
-        let (u, v) = crate::cross::refine(src.map, uv[0], uv[1], r_px)?;
-        let f = src.to_stage.apply([u, v]);
-        (crate::geom::len(crate::geom::sub(f, near)) < radius_um).then_some(f)
-    };
-    for pass in 0..8 {
-        let mut new = 0;
-        for n in &nodes {
-            if found.get(n).is_some_and(|f| f.is_some()) {
-                continue;
-            }
-            let node = l.at(n[0] as f64, n[1] as f64);
-            let guess = if pass == 0 {
-                node
-            } else {
-                // the found within two pitches: their offset from the lattice, averaged
-                let offs: Vec<P2> = found.iter().filter(|(k, f)| f.is_some() && (k[0] - n[0]).abs() <= 2 && (k[1] - n[1]).abs() <= 2).map(|(k, f)| crate::geom::sub(f.unwrap(), l.at(k[0] as f64, k[1] as f64))).collect();
-                if offs.is_empty() {
-                    continue;
-                }
-                let s = offs.iter().fold([0.0, 0.0], |a, b| crate::geom::add(a, *b));
-                crate::geom::add(node, [s[0] / offs.len() as f64, s[1] / offs.len() as f64])
-            };
-            let f = look(guess);
-            if f.is_some() {
-                new += 1;
-            }
-            found.insert(*n, f);
-        }
-        if pass > 0 && new == 0 {
-            break;
-        }
-    }
-    let corner = |c: [i32; 2]| -> Option<P2> { found.get(&c).copied().flatten() };
+    // every cell exactly where the lattice has it: one lattice for the whole sample, each map placed on it as
+    // a whole (Align). Nothing is bent to reach a cross: cells bent each by its own four corners tore the
+    // picture where neighbours disagreed, and moved what lies between the crosses.
     for (k, cell) in cells.iter().enumerate() {
         progress(k, cells.len());
         let ids = [[cell[0], cell[1]], [cell[0] + 1, cell[1]], [cell[0], cell[1] + 1], [cell[0] + 1, cell[1] + 1]];
-        let lat: Vec<P2> = ids.iter().map(|c| l.at(c[0] as f64, c[1] as f64)).collect();
-        let got: Vec<Option<P2>> = ids.iter().map(|c| corner(*c)).collect();
-        let n_got = got.iter().filter(|g| g.is_some()).count();
-        let shift = if n_got > 0 {
-            let s = got.iter().zip(&lat).filter_map(|(g, q)| g.map(|g| crate::geom::sub(g, *q))).fold([0.0, 0.0], crate::geom::add);
-            [s[0] / n_got as f64, s[1] / n_got as f64]
-        } else {
-            [0.0, 0.0]
-        };
-        let pin: Vec<P2> = got.iter().zip(&lat).map(|(g, q)| g.unwrap_or(crate::geom::add(*q, shift))).collect();
+        let pin: Vec<P2> = ids.iter().map(|c| l.at(c[0] as f64, c[1] as f64)).collect();
         // lattice fractions (within the cell) -> stage, bilinear between the four corners
         let at = |fi: f64, fj: f64| -> P2 {
             let lerp = |a: P2, b: P2, t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -228,12 +164,8 @@ pub fn cut_named(src: &Source, l: &Lattice, o: Orient, um_per_px: f64, dir: &Pat
                 let fy = (q as f64 - pad as f64 + 0.5) / ny as f64;
                 let (fi, fj) = o.lat(fx, fy);
                 let s = at(fi, fj);
-                let px = if src.rect.contains(s) {
-                    let c = inv.apply(s);
-                    src.map.sample(c[0], c[1])
-                } else {
-                    None
-                };
+                let c = inv.apply(s);
+                let px = src.map.sample(c[0], c[1]);
                 let o4 = (q * bx + pp) * 4;
                 match px {
                     Some(c) => {
@@ -438,7 +370,10 @@ mod tests {
     /// In the drawing's coordinates: the map is turned, scaled 0.3 % and shifted against the stage's lattice,
     /// yet each cut square has a cross exactly in each corner (the squares go between the crosses found on the
     /// map), and the drawing puts cross (X, Y) at the drawing's place.
+    // (how it was until 0.6.46: every square bent to the crosses found at its corners; now squares follow the
+    // lattice exactly, see squares_follow_the_lattice_exactly)
     #[test]
+    #[ignore = "squares are no longer bent to the crosses"]
     fn squares_between_the_real_crosses() {
         let umpp = 0.5;
         let t = 0.4f64.to_radians();

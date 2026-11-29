@@ -49,6 +49,15 @@ pub struct Selection {
     pub rect: Rect,
     pub color: [u8; 3],
     pub visible: bool,
+    /// ticked: goes into the export (off for a new selection)
+    #[serde(default)]
+    pub export: bool,
+    /// its map stands where it should: put there by Align (once), and left there until it changes
+    #[serde(default)]
+    pub aligned: bool,
+    /// put there by hand (Move): Align does not touch it, the other maps come onto it
+    #[serde(default)]
+    pub manual: bool,
     /// (old projects; every selection with a map is cut now)
     #[serde(default)]
     pub cut: bool,
@@ -81,6 +90,22 @@ pub struct Tag {
 pub fn default_tags() -> Vec<Tag> {
     let t = |n: &str, c: [u8; 3]| Tag { name: n.into(), color: c };
     vec![t("Crystal", [90, 200, 120]), t("Cross", [235, 190, 70]), t("Dirt", [150, 150, 150]), t("Other", [185, 120, 210])]
+}
+
+fn focus_every() -> usize {
+    4
+}
+
+fn focus_gate() -> f64 {
+    0.8
+}
+
+fn focus_retries() -> usize {
+    2
+}
+
+fn one() -> usize {
+    1
 }
 
 fn opaque() -> f32 {
@@ -116,6 +141,12 @@ pub struct Cross {
     /// its lattice numbers (X, Y), as the operator signed it; None until signed
     #[serde(default)]
     pub label: Option<[i32; 2]>,
+    /// the selection whose map it was marked on (None: old projects, the base map)
+    #[serde(default)]
+    pub sel: Option<u32>,
+    /// where it is on that map as stitched (stage um before the map's correction): the cross goes with its map
+    #[serde(default)]
+    pub raw: Option<P2>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,9 +239,30 @@ impl Sample {
         }
     }
 
+    /// The base: the selection whose signed crosses carry the lattice. The one the lattice was first marked on
+    /// while it has 2 signed crosses; else the one with most (2 at least); None: all crosses together.
+    pub fn base_sel(&self) -> Option<u32> {
+        let count = |id: u32| self.crosses.iter().filter(|c| c.label.is_some() && c.sel == Some(id)).count();
+        if let Some(b) = self.lattice_sel {
+            if count(b) >= 2 && self.selections.iter().any(|s| s.id == b) {
+                return Some(b);
+            }
+        }
+        let mut ids: Vec<u32> = self.crosses.iter().filter_map(|c| c.sel).filter(|id| self.selections.iter().any(|s| s.id == *id)).collect();
+        ids.sort();
+        ids.dedup();
+        ids.into_iter().map(|id| (count(id), std::cmp::Reverse(id))).filter(|(n, _)| *n >= 2).max().map(|(_, id)| id.0)
+    }
+
     pub fn refit(&mut self) -> Result<(), String> {
-        // only crosses the operator has signed: the numbers of all the others follow from them
-        let mut marks: Vec<(P2, [i32; 2])> = self.crosses.iter().filter_map(|c| c.label.map(|l| (c.at, l))).collect();
+        // only crosses the operator has signed: the numbers of all the others follow from them. With crosses
+        // marked on several maps, those of the base map carry the lattice (the other maps are brought onto it by
+        // their own crosses); crosses of no map (old projects) count with the base
+        let base = self.base_sel();
+        if base.is_some() {
+            self.lattice_sel = base;
+        }
+        let mut marks: Vec<(P2, [i32; 2])> = self.crosses.iter().filter(|c| base.is_none() || c.sel.is_none() || c.sel == base).filter_map(|c| c.label.map(|l| (c.at, l))).collect();
         if marks.len() < 2 {
             self.lattice = None;
             return Ok(());
@@ -256,6 +308,25 @@ pub struct ScanSettings {
     /// rounds of a quality scan (each scanned and stitched anew, the best kept by vote); quick: always 1
     #[serde(default = "quality_rounds")]
     pub quality_rounds: usize,
+    /// the focus sweep's steps, um (0: from the objective's depth of field), a small sweep every N frames, the gate
+    #[serde(default)]
+    pub focus_coarse_um: f64,
+    #[serde(default)]
+    pub focus_fine_um: f64,
+    #[serde(default = "focus_every")]
+    pub focus_every: usize,
+    #[serde(default = "focus_gate")]
+    pub focus_gate: f64,
+    #[serde(default = "focus_retries")]
+    pub focus_retries: usize,
+    /// a scan pauses and asks when focus stays at the edge of the whole range
+    #[serde(default = "yes")]
+    pub focus_ask: bool,
+    /// export: pictures at 1 / this of the map's resolution (1, 2, 4); a zip instead of a folder
+    #[serde(default = "one")]
+    pub export_scale: usize,
+    #[serde(default)]
+    pub export_zip: bool,
     /// export: each square's picture reaches this far past its crosses (um), crosses whole, neighbours overlap
     #[serde(default = "export_pad")]
     pub export_pad_um: f64,
@@ -295,7 +366,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false }
     }
 }
 
@@ -455,6 +526,9 @@ impl Project {
             rect,
             color,
             visible: true,
+            export: false,
+            aligned: false,
+            manual: false,
             cut: true,
             scans: vec![],
             fix: None,

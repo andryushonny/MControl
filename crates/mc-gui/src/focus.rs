@@ -1,15 +1,22 @@
-//! Focus during scans. Every frame gets a sharpness: Tenengrad, the squared Sobel gradient of the
-//! full-resolution green plane above the noise, averaged over the quarter of the frame with most detail
-//! (crosses, numbers, flake edges), over the squared mean brightness (light and exposure do not change it).
-//! Two ways to focus (Settings, with Autofocus on):
-//!  * Fast: only a frame clearly less sharp than the last sharp ones is looked for, by climbing in z
-//!    (+-1, 2, 4, 8, 16 depths of field, then halving the step); the peak from a parabola through the best
-//!    three.
-//!  * Precise: besides, every few frames and whenever sharpness drops a little, 5 frames half a depth of
-//!    field apart around the expected z, from the top down; the peak from a parabola through ln(sharpness)
-//!    (a Gaussian), and the frame taken there coming from below (no backlash in z).
-//! Every frame's x, y, z and sharpness are kept (focus.csv by the scan, surface.csv for the project):
-//! the surface of the sample. The next frame starts from the plane through the points so far.
+//! Focus during scans. Every frame gets a sharpness: the squared Sobel gradient of the full-resolution green plane
+//! above the sensor's noise (taken off block by block), averaged over the quarter of the frame with most detail, over the squared mean
+//! brightness (light and exposure do not change it).
+//!
+//! Finding focus is a sweep, not a climb: frames from the top of a z range down to its bottom, one step apart, and
+//! the sharpest of all of them wins: a small bump on the way (a second surface, dust on the cover) cannot hold
+//! the search. The range grows (doubling) while the sharpest frame is at its edge or nothing stands out, up to the
+//! limit; then a fine sweep round the best, the peak from a parabola through ln(sharpness), and the frame taken
+//! there, approached from above as every frame of the sweeps was (z backlash is the same for all of them).
+//! Steps, range, how often and how strict are all in Settings (Detailed), per project: the defaults come from
+//! the objective's depth of field, which is an estimate.
+//!
+//!  * Fast: a sweep only when a frame is clearly less sharp than the last sharp ones.
+//!  * Precise: besides, a small sweep (5 fine steps) every few frames, following the surface.
+//!
+//! The gate: the frame kept must be nearly as sharp as the best frame of the sweep at this place, else it is
+//! taken again (the stage had not settled, z slipped); after the retries the sweep's own sharpest frame is kept.
+//! Focus still at the edge of the whole range: the scan pauses and asks the operator (Settings).
+//! Every frame's x, y, z and sharpness are kept (focus.csv by the scan, surface.csv for the project).
 
 use crate::link::{Link, Packed};
 use crate::pixels::{self, Sensor};
@@ -87,29 +94,21 @@ fn green(s: &Sensor) -> Vec<f32> {
     g
 }
 
-/// Sharpness of a frame (dimensionless, larger is sharper): Tenengrad over the detailed quarter of the frame.
+/// Sharpness of a frame (dimensionless, larger is sharper).
 pub fn sharpness(s: &Sensor) -> f64 {
-    let (w, h) = (s.w, s.h);
-    if w < 8 || h < 8 {
+    if s.w < 16 || s.h < 16 {
         return 0.0;
     }
+    // full resolution: the finest detail is what tells sharp from nearly sharp
     let g = green(s);
+    let (w, h) = (s.w, s.h);
     let mean = g.iter().map(|v| *v as f64).sum::<f64>() / g.len() as f64;
-    // squared Sobel gradient
-    let mut e = vec![0f32; w * h];
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let i = y * w + x;
-            let gx = (g[i - w + 1] + 2.0 * g[i + 1] + g[i + w + 1]) - (g[i - w - 1] + 2.0 * g[i - 1] + g[i + w - 1]);
-            let gy = (g[i + w - 1] + 2.0 * g[i + w] + g[i + w + 1]) - (g[i - w - 1] + 2.0 * g[i - w] + g[i - w + 1]);
-            e[i] = gx * gx + gy * gy;
-        }
-    }
-    // the sensor's noise (Immerkaer: a kernel that cancels smooth picture, |result| averaged); its Sobel
-    // gradient squared averages 24 sigma^2: below 4 times that is noise
+    // the noise (Immerkaer: a kernel that cancels smooth picture, |result| averaged); the Sobel gradient squared
+    // of pure noise averages 24 sigma^2: that much is taken off every block, not every pixel (a hard threshold
+    // per pixel threw the faint edges away with the noise)
     let (mut acc, mut n) = (0f64, 0f64);
-    for y in (1..h - 1).step_by(3) {
-        for x in (1..w - 1).step_by(3) {
+    for y in (1..h - 1).step_by(2) {
+        for x in (1..w - 1).step_by(2) {
             let i = y * w + x;
             let l = g[i - w - 1] - 2.0 * g[i - w] + g[i - w + 1] - 2.0 * g[i - 1] + 4.0 * g[i] - 2.0 * g[i + 1] + g[i + w - 1] - 2.0 * g[i + w] + g[i + w + 1];
             acc += l.abs() as f64;
@@ -117,23 +116,26 @@ pub fn sharpness(s: &Sensor) -> f64 {
         }
     }
     let sigma = (std::f64::consts::PI / 2.0).sqrt() / 6.0 * acc / n.max(1.0);
-    let thr = (4.0 * 24.0 * sigma * sigma) as f32;
-    // 8 x 6 blocks; the quarter with most detail decides (the background does not dilute the peak)
+    let floor = 24.0 * sigma * sigma;
+    // 8 x 6 blocks; the quarter with most detail decides (the bare ground does not dilute it)
     let (bx, by) = (8usize, 6usize);
     let mut blocks = vec![0f64; bx * by];
+    let mut count = vec![0f64; bx * by];
     for y in 1..h - 1 {
         let r = (y * by / h).min(by - 1) * bx;
         for x in 1..w - 1 {
-            let v = e[y * w + x];
-            if v > thr {
-                blocks[r + (x * bx / w).min(bx - 1)] += v as f64;
-            }
+            let i = y * w + x;
+            let gx = (g[i - w + 1] + 2.0 * g[i + 1] + g[i + w + 1]) - (g[i - w - 1] + 2.0 * g[i - 1] + g[i + w - 1]);
+            let gy = (g[i + w - 1] + 2.0 * g[i + w] + g[i + w + 1]) - (g[i - w - 1] + 2.0 * g[i - w] + g[i - w + 1]);
+            let k = r + (x * bx / w).min(bx - 1);
+            blocks[k] += (gx * gx + gy * gy) as f64;
+            count[k] += 1.0;
         }
     }
-    blocks.sort_by(|a, b| b.partial_cmp(a).unwrap());
-    let top = blocks.len() / 4;
-    let per = (w * h) as f64 / (bx * by) as f64;
-    let t = blocks[..top.max(1)].iter().sum::<f64>() / (top.max(1) as f64 * per);
+    let mut v: Vec<f64> = blocks.iter().zip(&count).map(|(b, c)| (b / c.max(1.0) - floor).max(0.0)).collect();
+    v.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    let top = (v.len() / 4).max(1);
+    let t = v[..top].iter().sum::<f64>() / top as f64;
     t / mean.max(1.0).powi(2) * 1e2
 }
 
@@ -191,6 +193,23 @@ pub struct Settings {
     pub dof_um: f64,
     /// focus points set by hand for this objective (x, y, z um): each frame starts at the z they give there
     pub marks: Vec<[f64; 3]>,
+    /// the sweep's steps, um (0: from the depth of field: coarse 2 x, fine 1/2 x)
+    pub coarse_um: f64,
+    pub fine_um: f64,
+    /// Precise: a small sweep every this many frames
+    pub every: usize,
+    /// a frame found by a sweep must be this part of the sweep's best (0: no gate), tried again this many times
+    pub gate: f64,
+    pub retries: usize,
+    /// scans: focus still at the edge of the whole range -> pause and ask the operator
+    pub ask: bool,
+}
+
+impl Settings {
+    /// As before the sweep's own settings came: everything from the depth of field.
+    pub fn plain(on: bool, drop: f64, max_um: f64, window_um: f64, mode: Mode, dof_um: f64, marks: Vec<[f64; 3]>) -> Settings {
+        Settings { on, drop, max_um, settle_ms: 0.0, window_um, mode, dof_um, marks, coarse_um: 0.0, fine_um: 0.0, every: 4, gate: 0.8, retries: 2, ask: false }
+    }
 }
 
 /// z at (x, y) from the focus points set by hand: the 4 nearest, weighted by 1 / distance (a point under
@@ -220,6 +239,8 @@ pub struct Shot {
     pub sharpness: f64,
     /// frames taken to find focus (0: none needed)
     pub probes: usize,
+    /// the sharpest frame of the whole range was at the range's edge: the surface may lie beyond it
+    pub blurred: bool,
 }
 
 pub struct Focus {
@@ -327,168 +348,139 @@ impl Focus {
     pub fn shot(&mut self, link: &Link, x: f64, y: f64, z_guess: f64, stop: &dyn Fn() -> bool) -> Result<Shot, String> {
         let z_guess = self.clamp(z_guess);
         let dof = self.s.dof_um.max(0.2);
+        let coarse = if self.s.coarse_um > 0.0 { self.s.coarse_um } else { 2.0 * dof };
+        let fine = (if self.s.fine_um > 0.0 { self.s.fine_um } else { dof / 2.0 }).min(coarse);
+        let range = self.s.max_um.max(coarse);
         let (f0, s0, sh0) = self.take(link, x, y, z_guess)?;
         let reference = {
             let mut r: Vec<f64> = self.recent.iter().copied().collect();
             r.sort_by(|a, b| a.partial_cmp(b).unwrap());
             r.get(r.len() / 2).copied()
         };
-        // Fast: only clearly blurred frames; Precise: a small drop already, and every 4th frame
-        let drop = match self.s.mode {
-            Mode::Fast => self.s.drop,
-            _ => self.s.drop.max(0.9),
-        };
         let blurred = match reference {
             None => true, // the first frame: find focus once
-            Some(r) => sh0 < drop * r,
+            Some(r) => sh0 < self.s.drop * r,
         };
-        let periodic = self.s.mode != Mode::Fast && self.since_search >= 4;
+        let periodic = self.s.mode != Mode::Fast && self.since_search >= self.s.every.max(1);
+        // a plain area (the last sweep found nothing to focus on): not swept again at each of its frames
+        let want = self.s.on && ((blurred && self.since_plain >= 3) || periodic);
         let mut samples: Vec<(f64, f64, Arc<Packed>, Sensor)> = vec![(z_guess, sh0, f0, s0)];
-        let mut probes = 0;
-        let mut good = !blurred;
-        let want = self.s.on && (blurred || periodic) && (self.since_plain >= 3 || periodic);
+        let mut probes = 0usize;
+        let mut found = false;
+        let mut beyond = false;
+        let mut fin: Option<(f64, Arc<Packed>, Sensor)> = None;
         if want {
             self.since_search = 0;
-            // 1. far out of focus: climb in growing steps until something is sharper
-            let mut centre = z_guess;
-            let fast = self.s.mode == Mode::Fast;
-            let grow: Vec<f64> = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0].iter().map(|k| k * dof).filter(|d| *d <= self.s.max_um).collect();
-            let first_close = if fast { true } else { !blurred || reference.is_some_and(|r| sh0 > 0.5 * r) };
-            if blurred && (fast || !first_close) {
-                let mut found = None;
-                'grow: for d in &grow {
-                    for z in [z_guess + d, z_guess - d] {
-                        if stop() {
-                            return Err("stopped".into());
-                        }
-                        if !self.ok(z) {
-                            continue;
-                        }
-                        let (f, s, sh) = self.take(link, x, y, z)?;
-                        probes += 1;
-                        samples.push((z, sh, f, s));
-                    }
-                    let b = samples.iter().map(|q| q.1).fold(0.0, f64::max);
-                    if b > sh0 * 1.05 {
-                        found = Some(*d);
-                        break 'grow;
-                    }
-                }
-                if let Some(d) = found {
-                    let best_z = samples.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap().0;
-                    let dir = (best_z - z_guess).signum();
-                    // on while it gets sharper
-                    let mut zb = best_z;
-                    for _ in 0..8 {
-                        let z = zb + dir * d;
-                        if (z - z_guess).abs() > self.s.max_um || !self.ok(z) || stop() {
-                            break;
-                        }
-                        let (f, s, sh) = self.take(link, x, y, z)?;
-                        probes += 1;
-                        let better = sh > samples.iter().map(|q| q.1).fold(0.0, f64::max);
-                        samples.push((z, sh, f, s));
-                        if better { zb = z; } else { break; }
-                    }
-                    centre = zb;
-                    if fast {
-                        // halving the step down to half a depth of field
-                        let mut step = d / 2.0;
-                        while step >= dof / 2.0 && !stop() {
-                            for z in [centre + step, centre - step] {
-                                if !self.ok(z) {
-                                    continue;
-                                }
-                                let (f, s, sh) = self.take(link, x, y, z)?;
-                                probes += 1;
-                                samples.push((z, sh, f, s));
-                            }
-                            centre = samples.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap().0;
-                            step /= 2.0;
-                        }
-                    }
-                } else {
-                    // nothing sharper anywhere: a plain spot
-                    self.since_plain = 0;
-                }
-            }
-            // 2. Precise: 5 frames half a depth of field apart round the centre, from the top down
-            //    (the window moves on if the peak is at its edge)
-            if !fast && self.since_plain != 0 {
-                let step = dof / 2.0;
-                let mut lo = centre - 2.0 * step;
-                let mut hi = centre + 2.0 * step;
-                for _ in 0..4 {
+            // frames from `hi` down to `lo`, `step` apart (those taken already left out)
+            macro_rules! sweep {
+                ($lo:expr, $hi:expr, $step:expr) => {{
+                    let (lo, hi, step): (f64, f64, f64) = ($lo, $hi, $step);
                     let mut z = hi;
                     while z >= lo - 1e-9 {
                         if stop() {
                             return Err("stopped".into());
                         }
-                        let near = samples.iter().any(|q| (q.0 - z).abs() < step / 4.0);
-                        if self.ok(z) && !near {
+                        if self.ok(z) && !samples.iter().any(|q| (q.0 - z).abs() < step / 4.0) {
                             let (f, s, sh) = self.take(link, x, y, z)?;
                             probes += 1;
                             samples.push((z, sh, f, s));
                         }
                         z -= step;
                     }
-                    let bz = samples.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap().0;
-                    if bz >= hi - step / 2.0 && (bz + 2.0 * step - z_guess).abs() <= self.s.max_um && self.ok(bz + 2.0 * step) {
-                        lo = hi + step;
-                        hi += 2.0 * step;
-                    } else if bz <= lo + step / 2.0 && (bz - 2.0 * step - z_guess).abs() <= self.s.max_um && self.ok(bz - 2.0 * step) {
-                        hi = lo - step;
-                        lo -= 2.0 * step;
-                    } else {
-                        break;
-                    }
-                }
+                }};
             }
-            // 3. the peak: a Gaussian through the best and its two neighbours; a frame there, from below
-            samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            let (bi, _) = samples.iter().enumerate().max_by(|a, b| a.1 .1.partial_cmp(&b.1 .1).unwrap()).unwrap();
-            let (smax, smin) = (samples[bi].1, samples.iter().map(|q| q.1).fold(f64::MAX, f64::min));
-            if smax < smin * 1.05 {
-                // flat: nothing to focus on here
+            let stats = |samples: &Vec<(f64, f64, Arc<Packed>, Sensor)>| {
+                let b = samples.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap();
+                (b.0, b.1, samples.iter().map(|q| q.1).fold(f64::MAX, f64::min))
+            };
+            // something to focus on: the best frame stands out of the worst
+            let stands_out = |smax: f64, smin: f64| smax > 1.15 * smin && smax > 1e-9;
+            // 1. the sweep, widening: a frame only a little blurred (or the periodic look) starts small
+            let near = !blurred || reference.is_some_and(|r| sh0 > 0.5 * r);
+            let (mut step, mut half) = if near { (fine, 2.0 * fine) } else { (coarse, 4.0 * coarse) };
+            loop {
+                sweep!(z_guess - half, z_guess + half, step);
+                let (bz, smax, smin) = stats(&samples);
+                let (top, bottom) = (samples.iter().map(|q| q.0).fold(f64::MIN, f64::max), samples.iter().map(|q| q.0).fold(f64::MAX, f64::min));
+                let edge = bz >= top - 1e-9 || bz <= bottom + 1e-9;
+                if stands_out(smax, smin) && !edge {
+                    found = true;
+                    break;
+                }
+                if half >= range - 1e-9 {
+                    // the whole range seen: the best of it, if anything stands out (at the range's edge: the
+                    // surface may lie beyond; the operator sees it in the log)
+                    found = stands_out(smax, smin);
+                    beyond = found && edge;
+                    break;
+                }
+                // wider: with the coarse step from the second widening on
+                if step < coarse && half >= 4.0 * fine {
+                    step = coarse;
+                }
+                half = (half * 2.0).max(4.0 * step).min(range);
+            }
+            if !found {
                 self.since_plain = 0;
             } else {
                 self.since_plain = 99;
-                good = true;
+                // 2. fine, round the best
+                let (bz, _, _) = stats(&samples);
+                sweep!(bz - step, bz + step, fine);
+                // 3. the peak (a Gaussian through the best and its neighbours), the frame there from above
+                samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                let (bi, _) = samples.iter().enumerate().max_by(|a, b| a.1 .1.partial_cmp(&b.1 .1).unwrap()).unwrap();
+                let best = samples[bi].1;
+                let mut zp = samples[bi].0;
                 if bi > 0 && bi + 1 < samples.len() {
                     let (a, b, c) = ((samples[bi - 1].0, samples[bi - 1].1), (samples[bi].0, samples[bi].1), (samples[bi + 1].0, samples[bi + 1].1));
-                    if let Some(zp) = peak(a, b, c) {
-                        if (zp - b.0).abs() > dof / 8.0 && self.ok(zp) && !stop() {
-                            // coming from below: from the lowest sample up (the last probe was the lowest in
-                            // Precise; otherwise one step under first)
-                            let last = samples.iter().map(|q| q.0).fold(f64::MAX, f64::min);
-                            if zp < last + 1e-9 || self.s.mode == Mode::Fast {
-                                let _ = self.take(link, x, y, zp - dof)?;
-                                probes += 1;
-                            }
-                            let (f, s, sh) = self.take(link, x, y, zp)?;
-                            probes += 1;
-                            if sh >= 0.97 * b.1 {
-                                samples.push((zp, sh.max(b.1), f, s));
-                            }
+                    if let Some(p) = peak(a, b, c) {
+                        if self.ok(p) {
+                            zp = p;
                         }
                     }
+                }
+                for _ in 0..=self.s.retries {
+                    if stop() {
+                        return Err("stopped".into());
+                    }
+                    // from above, as in the sweeps: first well over it, then down onto it
+                    let over = zp + (2.0 * fine).max(coarse);
+                    let _ = self.take(link, x, y, if self.ok(over) { over } else { zp })?;
+                    let (f, s, sh) = self.take(link, x, y, zp)?;
+                    probes += 2;
+                    if fin.as_ref().is_none_or(|q| sh > q.0) {
+                        fin = Some((sh, f, s));
+                    }
+                    // the gate: as sharp as the sweep's best (nearly), else once more
+                    if self.s.gate <= 0.0 || sh >= self.s.gate * best {
+                        break;
+                    }
+                }
+                // still short of the gate: the sweep's own sharpest frame is kept instead (it is a real frame of
+                // this place, only a fraction of a step off the peak)
+                if fin.as_ref().is_some_and(|q| self.s.gate > 0.0 && q.0 < self.s.gate * best) {
+                    let q = samples.swap_remove(bi);
+                    fin = Some((q.1, q.2, q.3));
                 }
             }
         } else {
             self.since_plain += 1;
             self.since_search += 1;
         }
-        // the frame kept: the last one at the peak if taken, else the sharpest
-        let k = if good {
-            let last = samples.len() - 1;
-            let bmax = samples.iter().map(|q| q.1).fold(0.0, f64::max);
-            if want && samples[last].1 >= 0.97 * bmax { last } else { samples.iter().enumerate().max_by(|a, b| a.1 .1.partial_cmp(&b.1 .1).unwrap()).unwrap().0 }
-        } else {
-            // nothing better found: the frame where it was (taken again if the stage moved away)
-            samples.iter().position(|q| (q.0 - z_guess).abs() < 1e-9).unwrap_or(0)
+        // the frame kept: the one taken at the peak; without a sweep (or nothing found) the one where it was
+        let good = found || !blurred;
+        let kept = fin.is_some();
+        let (mut shk, mut frame, mut sensor) = match fin {
+            Some(q) => q,
+            None => {
+                let k = samples.iter().position(|q| (q.0 - z_guess).abs() < 1e-9).unwrap_or(0);
+                let q = samples.swap_remove(k);
+                (q.1, q.2, q.3)
+            }
         };
-        let (_zk, mut shk, mut frame, mut sensor) = samples.swap_remove(k);
-        if !good && probes > 0 {
+        if !kept && probes > 0 {
+            // the stage went away for the sweep: back, and the frame again
             let (f, s, sh) = self.take(link, x, y, z_guess)?;
             frame = f;
             sensor = s;
@@ -508,7 +500,7 @@ impl Focus {
         if let Some(c) = self.surface.as_mut() {
             let _ = writeln!(c, "{x:.3},{y:.3},{z:.3},{shk:.4},{}", self.tag);
         }
-        Ok(Shot { frame, sensor, z, sharpness: shk, probes })
+        Ok(Shot { frame, sensor, z, sharpness: shk, probes, blurred: beyond })
     }
 }
 
@@ -553,7 +545,7 @@ mod tests {
 
     #[test]
     fn surface_plane() {
-        let mut f = Focus { s: Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: Mode::Precise, dof_um: 9.0, marks: vec![] }, recent: VecDeque::new(), points: vec![], since_plain: 99, since_search: 99, csv: None, surface: None, tag: String::new(), center: None };
+        let mut f = Focus { s: Settings::plain(true, 0.7, 100.0, 0.0, Mode::Precise, 9.0, vec![]), recent: VecDeque::new(), points: vec![], since_plain: 99, since_search: 99, csv: None, surface: None, tag: String::new(), center: None };
         for (x, y) in [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (100.0, 100.0)] {
             f.points.push([x, y, 5.0 + 0.02 * x - 0.01 * y, 1.0]);
         }

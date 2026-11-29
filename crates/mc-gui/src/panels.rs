@@ -28,93 +28,99 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             ui.separator();
-            if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
-                app.link.send(json!({"cmd": "snap"}));
-            }
+            // what is used at the microscope, in that order: light, focus, a frame, a place
             let (light, _, _) = app.link.lamps();
             let lt = if light > 0 { RichText::new(format!("Light {light}")).color(Color32::from_rgb(250, 220, 120)) } else { RichText::new("Light off") };
             if ui.button(lt).on_hover_text("F2: on / off (level in Settings)").clicked() {
                 app.toggle_light();
             }
             let busy_f = app.focusing.is_some();
-            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("find focus here (as a scan does); by hand: . and , keys (Shift: x5)").clicked() {
+            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("find focus here (a sweep in z, as a scan does); by hand: . and , keys (Shift: x5)").clicked() {
                 app.focus_here();
+            }
+            if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
+                app.link.send(json!({"cmd": "snap"}));
             }
             if ui.add(egui::Button::new(with_key("Go to", app.keys.text(crate::keys::Act::GoTo))).selected(app.goto_open)).on_hover_text("type x, y (z) and move the stage there").clicked() {
                 app.open_goto();
             }
-            if ui.button("Summary").on_hover_text("how well each stitch went: its numbers, targets and their history").clicked() {
-                app.summary_open = !app.summary_open;
-            }
-            if ui.button("Keys").on_hover_text("every action and its key, to change").clicked() {
-                app.keys_open = !app.keys_open;
-            }
-            if ui.button("Controls").on_hover_text("how the picture stands on the screen and which way the arrows move the stage, to your liking").clicked() {
-                app.controls_open = !app.controls_open;
-            }
-            ui.menu_button("Calibrate", |ui| {
-                let can = app.calib.is_none() && app.link.stage_pos().is_some();
-                ui.label(RichText::new(format!("for {}, on a spot with texture (no repeating pattern)", app.proj.optics().objective)).weak().size(11.5));
-                if ui.add_enabled(can, egui::Button::new("Orientation")).on_hover_text("3 frames: how the camera is turned or mirrored against the stage, and its scale").clicked() {
-                    app.start_calibration(true);
-                    ui.close();
-                }
-                if ui.add_enabled(can, egui::Button::new("Distortion")).on_hover_text("9 frames: the lens's distortion k1, k2 (and the orientation and scale again)").clicked() {
-                    app.start_calibration(false);
-                    ui.close();
-                }
-                if ui.button("White balance").on_hover_text("the live picture's average made grey; for a spot of your choice: Settings, Pick grey").clicked() {
-                    app.auto_white();
-                    ui.close();
-                }
-                ui.separator();
-                let flat_can = app.flat_job.is_none() && app.calib.is_none() && app.link.stage_pos().is_some();
-                if ui.add_enabled(flat_can, egui::Button::new("Flat field"))
-                    .on_hover_text("the frame darker to its edges (vignetting, uneven light): 25 frames around here (about half a field apart) and 2 with the light off for a moment, best on an even, clean part of the substrate (or a little out of focus), not saturated. Then live pictures and scans with this objective are corrected.")
-                    .clicked()
-                {
-                    app.start_flat();
-                    ui.close();
-                }
-                let zcan = app.zcal.is_none() && app.calib.is_none() && app.link.stage_pos().is_some();
-                if ui.add_enabled(zcan, egui::Button::new("Scale vs focus"))
-                    .on_hover_text("the scale measured at z - dz, z, z + dz (Settings): how much the picture grows with focus; each scanned frame is then brought to the scale at the scan's start")
-                    .clicked()
-                {
-                    app.start_zscale();
-                    ui.close();
-                }
-                if app.proj.optics().flat.is_some() && ui.button("Flat field off").on_hover_text("no correction for this objective").clicked() {
-                    app.flat_off();
-                    ui.close();
-                }
-            });
-            if ui.button(with_key("Follow", app.keys.text(crate::keys::Act::Follow))).clicked() {
-                app.follow = true;
-            }
-            if ui.button(with_key("Fit", app.keys.text(crate::keys::Act::Fit))).on_hover_text("the whole sample").clicked() {
-                app.fit = true;
-            }
-            if ui.button("Clear preview").on_hover_text("forget the small pictures of where the camera has been (stitched maps stay)").clicked() {
-                app.thumbs.clear();
-            }
             ui.separator();
-            ui.label("On the microscope");
+            ui.label("Objective");
             let names: Vec<String> = app.proj.objectives.iter().map(|o| o.objective.clone()).collect();
             let mut cur = app.proj.optics().objective.clone();
             egui::ComboBox::from_id_salt("objective").width(70.0).selected_text(cur.clone()).show_ui(ui, |ui| {
                 for n in &names {
                     ui.selectable_value(&mut cur, n.clone(), n);
                 }
-            });
+            }).response.on_hover_text("the objective on the microscope now");
             if cur != app.proj.optics().objective {
                 app.objective_changed(&cur);
             }
             ui.separator();
-            let busy = app.export.as_ref().is_some_and(|e| e.lock().unwrap().result.is_none());
-            if ui.add_enabled(!busy, egui::Button::new("Cut and export DXF")).clicked() {
-                app.start_export();
+            if ui.add(egui::Button::new("Export").selected(app.export_open)).on_hover_text("the ticked selections cut along the lattice into a drawing (DXF) with its pictures").clicked() {
+                app.export_open = !app.export_open;
             }
+            // the rest: seldom needed
+            ui.menu_button("More", |ui| {
+                if ui.button("Summary").on_hover_text("how well each stitch went: its numbers, targets and their history").clicked() {
+                    app.summary_open = !app.summary_open;
+                    ui.close();
+                }
+                if ui.button("Keys").on_hover_text("every action and its key, to change").clicked() {
+                    app.keys_open = !app.keys_open;
+                    ui.close();
+                }
+                if ui.button("Controls").on_hover_text("how the picture stands on the screen and which way the arrows move the stage").clicked() {
+                    app.controls_open = !app.controls_open;
+                    ui.close();
+                }
+                ui.menu_button("Calibrate", |ui| {
+                    let can = app.calib.is_none() && app.link.stage_pos().is_some();
+                    ui.label(RichText::new(format!("for {}, on a spot with texture (no repeating pattern)", app.proj.optics().objective)).weak().size(11.5));
+                    if ui.add_enabled(can, egui::Button::new("Orientation")).on_hover_text("3 frames: how the camera is turned or mirrored against the stage, and its scale").clicked() {
+                        app.start_calibration(true);
+                        ui.close();
+                    }
+                    if ui.add_enabled(can, egui::Button::new("Distortion")).on_hover_text("9 frames: the lens's distortion k1, k2 (and the orientation and scale again)").clicked() {
+                        app.start_calibration(false);
+                        ui.close();
+                    }
+                    if ui.button("White balance").on_hover_text("the live picture's average made grey; for a spot of your choice: Settings, Pick grey").clicked() {
+                        app.auto_white();
+                        ui.close();
+                    }
+                    ui.separator();
+                    let flat_can = app.flat_job.is_none() && app.calib.is_none() && app.link.stage_pos().is_some();
+                    if ui.add_enabled(flat_can, egui::Button::new("Flat field"))
+                        .on_hover_text("the frame darker to its edges (vignetting, uneven light): 25 frames around here (about half a field apart) and 2 with the light off for a moment, best on an even, clean part of the substrate (or a little out of focus), not saturated. Then live pictures and scans with this objective are corrected.")
+                        .clicked()
+                    {
+                        app.start_flat();
+                        ui.close();
+                    }
+                    let zcan = app.zcal.is_none() && app.calib.is_none() && app.link.stage_pos().is_some();
+                    if ui.add_enabled(zcan, egui::Button::new("Scale vs focus"))
+                        .on_hover_text("the scale measured at z - dz, z, z + dz (Settings): how much the picture grows with focus; each scanned frame is then brought to the scale at the scan's start")
+                        .clicked()
+                    {
+                        app.start_zscale();
+                        ui.close();
+                    }
+                    if app.proj.optics().flat.is_some() && ui.button("Flat field off").on_hover_text("no correction for this objective").clicked() {
+                        app.flat_off();
+                        ui.close();
+                    }
+                });
+                ui.separator();
+                if ui.button(with_key("Follow the stage", app.keys.text(crate::keys::Act::Follow))).on_hover_text("the view goes with the stage when it nears the edge of the window").clicked() {
+                    app.follow = true;
+                    ui.close();
+                }
+                if ui.button("Clear").on_hover_text("forget the small pictures of where the camera has been (stitched maps stay)").clicked() {
+                    app.thumbs.clear();
+                    ui.close();
+                }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Settings").clicked() {
                     app.settings_open = !app.settings_open;
@@ -162,9 +168,9 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
                     blocks(ui, e.done as f32 / e.total.max(1) as f32, 180.0, &e.stage);
                 }
                 Some(Ok(p)) => {
-                    ui.label(RichText::new(format!("Drawing written: {} (and the whole folder as .zip next to it)", p.display())).color(Color32::from_rgb(90, 210, 120)));
+                    ui.label(RichText::new(format!("Exported: {}", p.display())).color(Color32::from_rgb(90, 210, 120)));
                     if let Some(dir) = p.parent() {
-                        if ui.button("Open folder").on_hover_text("drawing.dxf + squares/: open the DXF in AutoCAD, the pictures come with it; or send the .zip").clicked() {
+                        if ui.button("Open folder").on_hover_text("drawing.dxf with its pictures beside it: open the DXF in AutoCAD").clicked() {
                             crate::export::reveal(dir);
                         }
                     }
@@ -193,6 +199,7 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// A tag as a small coloured chip: filled when the selection carries it.
+#[allow(dead_code)]
 pub fn tag_chip(ui: &mut egui::Ui, t: &crate::project::Tag, on: bool) -> egui::Response {
     let col = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
     let text = RichText::new(&t.name).size(11.0).color(if on { Color32::BLACK } else { col });
@@ -237,10 +244,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
             ui.label(RichText::new(first).weak().size(11.0));
         }
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.heading("Selections");
-            ui.label(RichText::new("higher = drawn on top; new ones go first").weak());
-        });
+        ui.heading("Selections");
         if app.proj.sample().selections.is_empty() {
             ui.label(RichText::new("Select tool (S): click two corners on the map.").weak());
         }
@@ -263,64 +267,58 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     // every card as wide as the panel
                     ui.set_min_width(ui.available_width());
                     let s = &mut app.proj.sample_mut().selections[k];
+                    // name on the left; on the right, in the corner: what it is, and whether it is exported
                     ui.horizontal(|ui| {
                         let mut c = s.color;
                         if ui.color_edit_button_srgb(&mut c).changed() {
                             s.color = c;
                             changed = true;
                         }
-                        changed |= ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(110.0)).changed();
-                        changed |= ui.checkbox(&mut s.visible, "").on_hover_text("shown on the map and exported (cut into squares)").changed();
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(96.0)).changed();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            changed |= ui.checkbox(&mut s.export, "").on_hover_text("export: ticked selections go into the drawing").changed();
+                            let now = s.tags.first().cloned();
+                            let known = now.as_ref().and_then(|n| tags.iter().find(|t| &t.name == n)).cloned();
+                            let label = match (&known, &now) {
+                                (Some(t), _) => RichText::new(&t.name).size(11.0).color(Color32::BLACK),
+                                (None, Some(n)) => RichText::new(n).size(11.0),
+                                _ => RichText::new("Mark entity").size(11.0),
+                            };
+                            let mut btn = egui::Button::new(label).corner_radius(8.0).min_size(egui::vec2(0.0, 18.0));
+                            if let Some(t) = &known {
+                                btn = btn.fill(Color32::from_rgb(t.color[0], t.color[1], t.color[2]));
+                            }
+                            egui::containers::menu::MenuButton::from_button(btn).ui(ui, |ui| {
+                                // one column, centred, all the same width
+                                let w = tags.iter().map(|t| t.name.chars().count()).max().unwrap_or(6).max(6) as f32 * 7.5 + 24.0;
+                                ui.set_min_width(w + 16.0);
+                                ui.vertical_centered(|ui| {
+                                    for t in &tags {
+                                        let col = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
+                                        let on = now.as_deref() == Some(t.name.as_str());
+                                        let text = RichText::new(&t.name).size(12.0).color(if on { Color32::BLACK } else { col });
+                                        let b = egui::Button::new(text).fill(if on { col } else { Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, col)).corner_radius(8.0).min_size(egui::vec2(w, 22.0));
+                                        if ui.add(b).clicked() {
+                                            s.tags = vec![t.name.clone()];
+                                            changed = true;
+                                            ui.close();
+                                        }
+                                    }
+                                    if now.is_some() {
+                                        ui.separator();
+                                        if ui.add(egui::Button::new("x  not marked").min_size(egui::vec2(w, 22.0))).clicked() {
+                                            s.tags.clear();
+                                            changed = true;
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }).0.on_hover_text("what lies in this selection (Crystal, Cross, Dirt...): pick, or take the mark off");
+                        });
                     });
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Opacity").size(11.0));
-                        changed |= ui.add(egui::Slider::new(&mut s.opacity, 0.0..=1.0).show_value(true)).on_hover_text("on the map and in the exported squares").changed();
-                    });
-                    // what it is: one class from the list (Settings -> Entity classes)
-                    ui.horizontal(|ui| {
-                        let now = s.tags.first().cloned();
-                        match now.as_ref().and_then(|n| tags.iter().find(|t| &t.name == n)) {
-                            Some(t) => {
-                                tag_chip(ui, t, true);
-                            }
-                            None if now.is_some() => {
-                                ui.label(RichText::new(now.clone().unwrap_or_default()).size(11.0));
-                            }
-                            None => {}
-                        }
-                        // marked by mistake: the cross takes the mark off
-                        if now.is_some() && ui.add(egui::Button::new(RichText::new("x").size(11.0)).small().frame(false)).on_hover_text("take the mark off").clicked() {
-                            s.tags.clear();
-                            changed = true;
-                        }
-                        ui.menu_button(if now.is_some() { "Mark entity..." } else { "Mark entity" }, |ui| {
-                            // one column, centred, all chips the same width
-                            let w = tags.iter().map(|t| t.name.chars().count()).max().unwrap_or(6).max(6) as f32 * 7.5 + 24.0;
-                            ui.set_min_width(w + 16.0);
-                            ui.vertical_centered(|ui| {
-                                for t in &tags {
-                                    let col = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
-                                    let on = now.as_deref() == Some(t.name.as_str());
-                                    let text = RichText::new(&t.name).size(12.0).color(if on { Color32::BLACK } else { col });
-                                    let b = egui::Button::new(text).fill(if on { col } else { Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, col)).corner_radius(8.0).min_size(egui::vec2(w, 22.0));
-                                    if ui.add(b).clicked() {
-                                        s.tags = vec![t.name.clone()];
-                                        changed = true;
-                                        ui.close();
-                                    }
-                                }
-                                if now.is_some() {
-                                    ui.separator();
-                                    if ui.add(egui::Button::new("Unmark").min_size(egui::vec2(w, 22.0))).clicked() {
-                                        s.tags.clear();
-                                        changed = true;
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        })
-                        .response
-                        .on_hover_text("what lies in this selection: draw it tight round one object; for a dataset to train MaskTerial or another network");
+                        changed |= ui.add(egui::Slider::new(&mut s.opacity, 0.0..=1.0).show_value(true)).on_hover_text("on the map only (0: hidden); exported whole").changed();
                     });
                     let c = s.rect.center();
                     let z = s.rect.size();
@@ -329,20 +327,23 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         ui.label(RichText::new(first).size(11.5).italics().color(Color32::from_rgb(210, 205, 160)));
                     }
                     // the last scans; one without a map says why (the whole reason on hover)
-                    for sc in s.scans.iter().rev().take(3) {
+                    for sc in s.scans.iter().rev().take(1) {
                         let head = format!("{} {} ({} frames)", sc.mode.name(), sc.when, sc.n_frames);
                         if sc.map.is_some() {
                             ui.label(RichText::new(head).size(11.0).weak());
                         } else {
                             let why = if sc.note.is_empty() { "not stitched".to_string() } else { sc.note.clone() };
                             ui.add(egui::Label::new(RichText::new(format!("{head}, no map")).size(11.0).weak()).truncate())
-                                .on_hover_text(format!("{why}\n\nstitched again by itself when MStitch is updated or crosses are marked; or scan again. A selection of one frame can not be stitched: make it a little bigger"));
+                                .on_hover_text(format!("{why}\n\nscan again, or Stitch again under the pencil. A selection of one frame can not be stitched: make it a little bigger"));
                         }
                     }
-                    if let Some(f) = s.fix {
+                    {
                         let c = s.rect.center();
-                        let d = f.apply(c);
-                        ui.label(RichText::new(format!("aligned: moved {:+.2}, {:+.2} um", d[0] - c[0], d[1] - c[1])).size(11.0).color(Color32::from_rgb(120, 200, 140)));
+                        let d = s.fix.map(|f| f.apply(c)).unwrap_or(c);
+                        let how = if s.manual { "placed by hand" } else if s.aligned { "aligned" } else { "" };
+                        if !how.is_empty() && s.best_scan().is_some() {
+                            ui.label(RichText::new(format!("{how}: {:+.2}, {:+.2} um", d[0] - c[0], d[1] - c[1])).size(11.0).color(if s.manual { Color32::from_rgb(230, 190, 90) } else { Color32::from_rgb(120, 200, 140) }));
+                        }
                     }
                     if let Some(w) = s.best_scan().map(|sc| sc.note.clone()).filter(|n| !n.is_empty()) {
                         // one line; the whole note on hover
@@ -369,39 +370,42 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                             .on_hover_text(format!("frames of a quality scan (at most {})", crate::scan::QUALITY_MAX));
                     });
                     ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let why = |n: usize, max: usize| if busy { "in the queue already".to_string() } else { format!("{n} frames, at most {max}: make the selection smaller or use a weaker objective") };
-                        if ui.add_enabled(!busy && nq <= crate::scan::QUICK_MAX, egui::Button::new("Quick scan")).on_disabled_hover_text(why(nq, crate::scan::QUICK_MAX)).clicked() {
+                    // two plain rows (a row that wraps changes the card's height as the panel is dragged or
+                    // scrolled, and the list jumps), in the order they are used: scan; look, adjust, note
+                    let _ = busy;
+                    let why = |n: usize, max: usize| format!("{n} frames, at most {max}: make the selection smaller or use a weaker objective");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if ui.add_enabled(nq <= crate::scan::QUICK_MAX, egui::Button::new("Quick scan")).on_hover_text("into the queue: one round").on_disabled_hover_text(why(nq, crate::scan::QUICK_MAX)).clicked() {
                             action = Some((k, "quick"));
                         }
-                        if ui.add_enabled(!busy && nh <= crate::scan::QUALITY_MAX, egui::Button::new("Quality scan")).on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
+                        if ui.add_enabled(nh <= crate::scan::QUALITY_MAX, egui::Button::new("Quality scan")).on_hover_text("into the queue: several rounds, the best kept").on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
                             action = Some((k, "quality"));
                         }
-                        if ui.button("Up").on_hover_text("drawn above the next").clicked() {
-                            action = Some((k, "up"));
-                        }
-                        if ui.button("Down").clicked() {
-                            action = Some((k, "down"));
-                        }
-                        if ui.button("Go").on_hover_text("move the stage to the centre").clicked() {
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if ui.button("View").on_hover_text("the stage goes to its centre: the camera views it").clicked() {
                             action = Some((k, "go"));
                         }
-                        if ui.button("Show").clicked() {
+                        if ui.button("Show").on_hover_text("the map view goes to it, fitted to the window (the stage stays)").clicked() {
                             action = Some((k, "show"));
                         }
                         let moving = nudging == Some(s.id);
-                        if ui.add(egui::Button::new("Move").selected(moving)).on_hover_text("move this selection's map over the others: drag it with the left button, or the arrows (1 px, Shift 10 px); Enter: done").clicked() {
+                        if ui.add(egui::Button::new("Move").selected(moving)).on_hover_text("fine adjustment by hand: drag the map with the left button, or the arrows (1 px, Shift 10 px); Enter: done. It then stays where you put it").clicked() {
                             action = Some((k, "nudge"));
                         }
-                        if crate::icons::button(ui, crate::icons::Icon::Note, "Notes", Color32::from_rgb(220, 210, 150)).on_hover_text("what is in this area: flakes, crystals, contacts... (Markdown); into the lab journal").clicked() {
+                        if crate::icons::button(ui, crate::icons::Icon::Note, "", Color32::from_rgb(220, 210, 150)).on_hover_text("notes on this area (into the lab journal)").clicked() {
                             action = Some((k, "notes"));
                         }
-                        if ui.button("...").on_hover_text("the scans of this selection: pick the one shown on the map and exported").clicked() {
+                        if crate::icons::button(ui, crate::icons::Icon::Pencil, "", Color32::LIGHT_GRAY).on_hover_text("its maps (pick the one shown), placement (Align again, As stitched), Stitch again, order").clicked() {
                             action = Some((k, "scans"));
                         }
-                        if ui.button("Delete").clicked() {
-                            action = Some((k, "delete"));
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::icons::button(ui, crate::icons::Icon::Bin, "", Color32::from_rgb(220, 110, 100)).on_hover_text("delete this selection (its scans stay in the project folder)").clicked() {
+                                action = Some((k, "delete"));
+                            }
+                        });
                     });
                 });
                 ui.add_space(6.0);
@@ -431,6 +435,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     app.nudging = if app.nudging == Some(id) { None } else { Some(id) };
                     if app.nudging.is_some() {
                         app.message = format!("moving the map of {}: drag it, or the arrows (Shift: x10); Enter: done", app.proj.sample().selections[k].name);
+                        app.tool = Tool::Explore;
                     }
                 }
                 "restitch" => app.restitch(id),
@@ -441,7 +446,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     app.message = format!("{} is the base now: the lattice moves with its map, Align brings the others onto it", app.proj.sample().selections[k].name);
                 }
                 "show" => {
+                    // to it, and as large as the window takes it
                     app.center = rect.center();
+                    app.zoom_to = Some(rect);
                     app.follow = false;
                     app.focus = Some(id);
                 }
@@ -461,7 +468,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
 pub fn right(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::right("right").resizable(true).default_size(260.0).show(ui, |ui| {
         ui.heading("Lattice");
-        ui.label(RichText::new("Click crosses on a stitched map, then sign each with its numbers (X, Y) from the sample. Once 2 are signed, the lattice and the numbers of all squares follow; 3 and more: fitted.").weak().size(11.5));
+        ui.label(RichText::new("Click a cross on a map, type its numbers X Y (as written by it on the sample), Enter. Two on one map give the lattice. One or two on another map put that map in its place.").weak().size(11.5));
         // the sample's lithography crosses: chosen once, at the start
         {
             let designs = crate::project::Design::builtins();
@@ -469,11 +476,13 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
             let signed = app.proj.sample().crosses.iter().any(|c| c.label.is_some());
             ui.horizontal(|ui| {
                 ui.label("Crosses:");
-                let text = now.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "not chosen".into());
+                // the short name (without the drawing file's name in brackets)
+                let short = |n: &str| n.split(" (").next().unwrap_or(n).to_string();
+                let text = now.as_ref().map(|d| short(&d.name)).unwrap_or_else(|| "not chosen".into());
                 let mut pick: Option<Option<crate::project::Design>> = None;
                 egui::ComboBox::from_id_salt("design").width(190.0).selected_text(RichText::new(text).color(if now.is_none() { Color32::from_rgb(250, 200, 80) } else { Color32::LIGHT_GRAY })).show_ui(ui, |ui| {
                     for d in &designs {
-                        if ui.selectable_label(now.as_ref() == Some(d), &d.name).clicked() {
+                        if ui.selectable_label(now.as_ref() == Some(d), short(&d.name)).clicked() {
                             pick = Some(Some(d.clone()));
                         }
                     }
@@ -517,6 +526,10 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         let mut remove = None;
         let mut changed = false;
         let mut bad = false;
+        let focus_cross = app.cross_focus;
+        let mut focused_one = false;
+        let mut focus_tries = 0u8;
+        let sel_names: Vec<(u32, String)> = app.proj.sample().selections.iter().map(|x| (x.id, x.name.clone())).collect();
         let edits = &mut app.label_edits;
         let s = app.proj.samples.get_mut(app.proj.active).unwrap();
         let design_n = s.design.as_ref().map(|d| (d.n[0], d.n[1]));
@@ -533,16 +546,23 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                         changed |= ui.add(egui::DragValue::new(&mut l[1]).speed(0.1).range(1..=ny)).changed();
                     }
                     None => {
-                        // not signed yet: type its numbers
+                        // not signed yet: both numbers in one field ("34 22", "34,22"), Enter signs; the field of
+                        // a cross just clicked has the keyboard already
                         let buf = edits.entry(k).or_insert_with(|| (String::new(), String::new()));
-                        ui.label("X");
-                        ui.add(egui::TextEdit::singleline(&mut buf.0).desired_width(34.0));
-                        ui.label("Y");
-                        let r = ui.add(egui::TextEdit::singleline(&mut buf.1).desired_width(34.0));
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.small_button("Sign").clicked() || enter {
-                            match (buf.0.trim().parse::<i32>(), buf.1.trim().parse::<i32>()) {
-                                (Ok(x), Ok(y)) if x >= 1 && y >= 1 && x <= nx && y <= ny => {
+                        let r = ui.add(egui::TextEdit::singleline(&mut buf.0).desired_width(80.0).hint_text("X Y, Enter"));
+                        if focus_cross == Some(k) {
+                            // asked for until it has it (a field new this frame does not always keep the first ask)
+                            if r.has_focus() {
+                                focused_one = true;
+                            } else {
+                                r.request_focus();
+                                focus_tries += 1;
+                            }
+                        }
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let nums: Vec<i32> = buf.0.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
+                            match nums[..] {
+                                [x, y] if x >= 1 && y >= 1 && x <= nx && y <= ny => {
                                     c.label = Some([x, y]);
                                     edits.remove(&k);
                                     changed = true;
@@ -552,11 +572,20 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 }
-                if ui.small_button("Delete").clicked() {
+                if let Some(id) = c.sel {
+                    if let Some(n) = sel_names.iter().find(|x| x.0 == id) {
+                        ui.label(RichText::new(&n.1).weak().size(10.5)).on_hover_text("the map it was marked on: it goes with that map");
+                    }
+                }
+                if crate::icons::button(ui, crate::icons::Icon::Close, "", Color32::GRAY).on_hover_text(format!("delete this cross (at {:.2}, {:.2} um)", c.at[0], c.at[1])).clicked() {
                     remove = Some(k);
                 }
             });
-            ui.label(RichText::new(format!("   at {:.2}, {:.2} um", c.at[0], c.at[1])).monospace().size(11.0));
+        }
+        app.cross_focus_n = app.cross_focus_n.saturating_add(focus_tries);
+        if focused_one || app.cross_focus_n > 20 || focus_cross.is_some_and(|k| k >= s.crosses.len()) {
+            app.cross_focus = None;
+            app.cross_focus_n = 0;
         }
         if let Some(k) = remove {
             s.crosses.remove(k);
@@ -566,7 +595,7 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         let fit = if changed { Some(s.refit()) } else { None };
         let lattice_now = if changed { s.lattice.as_ref().map(|l| (s.crosses.iter().filter(|c| c.label.is_some()).count(), l.rms_um)) } else { None };
         if bad {
-            app.message = "X and Y: whole numbers from 1 to the drawing's last cross, e.g. 3 and 7".into();
+            app.message = "two whole numbers, X then Y, from 1 to the drawing's last cross: e.g. 34 22, then Enter".into();
         }
         ui.separator();
         match &s.lattice {
@@ -598,23 +627,6 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         }
         if app.proj.sample().lattice.is_some() {
             ui.separator();
-            if ui.button("Fit to all crosses").on_hover_text("every cross of the lattice looked for on the base map and the lattice fitted through all of them (2 signed crosses fix it only near them; far away a small error grows)").clicked() {
-                app.fit_all_crosses();
-            }
-            if app.proj.sample().auto_valid() {
-                let l = app.proj.sample().lattice.clone();
-                let n = app.proj.sample().auto_marks.len();
-                if let Some(l) = l {
-                    ui.label(RichText::new(format!("fitted through {} more crosses, rms {:.2} um", n, l.rms_um)).monospace().size(11.0));
-                }
-                if ui.small_button("Signed crosses only").clicked() {
-                    let smp = app.proj.sample_mut();
-                    smp.auto_marks.clear();
-                    smp.auto_for.clear();
-                    let _ = smp.refit();
-                    app.changed();
-                }
-            }
             ui.separator();
             ui.label(RichText::new("The camera does not turn: selections stay rectangles of the stage, the squares at their edges come out partial.").weak().size(11.5));
             ui.horizontal(|ui| {
@@ -631,7 +643,7 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(RichText::new(format!("view turned {:.3} deg", app.proj.sample().turn_deg)).monospace().size(11.0));
             }
             ui.separator();
-            ui.label(RichText::new("Maps are aligned by themselves (onto the crosses, then onto each other where they overlap): after a stitch, a Move, new crosses, and once more before every export.").weak().size(11.5));
+            ui.label(RichText::new("Each map is placed once, by itself: by its own crosses, else onto the map it overlaps most. A map moved by hand stays. The pencil on a card: Align again, As stitched.").weak().size(11.5));
             let n = app.proj.sample().selections.iter().filter(|s| s.fix.is_some()).count();
             if n > 0 {
                 ui.label(RichText::new(format!("{n} of {} maps aligned", app.proj.sample().selections.len())).size(11.0));
@@ -704,6 +716,11 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.end_row();
             ui.label("Autofocus");
             ui.horizontal(|ui| {
+                let ob = app.proj.optics().objective.clone();
+                let pts = app.proj.sample().focus_marks.get(&ob).map(|m| m.len()).unwrap_or(0);
+                if pts > 0 {
+                    ui.label(RichText::new(format!("off for {ob}: {pts} focus point(s) set, z comes from them")).color(Color32::from_rgb(120, 220, 255)).size(11.5)).on_hover_text("the Points tool: remove the points of this objective to have the autofocus back");
+                }
                 let word = if app.proj.scan.autofocus { "on" } else { "off" };
                 changed |= ui.checkbox(&mut app.proj.scan.autofocus, word).on_hover_text("off: every frame at the z the scan began at (or the z of the Points)").changed();
                 ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
@@ -930,16 +947,44 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Backlash approach, um");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.back_um, 0.0..=500.0)).changed();
             ui.end_row();
-            ui.label("Autofocus search");
-            ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("blurred below");
-                    changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_drop, 0.3..=0.95)).on_hover_text("of the last sharp frame: then focus is looked for").changed();
-                    ui.label("up to +-");
-                    changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_max_um, 5.0..=100.0)).changed();
-                    ui.label("um");
-                });
+            ui.label("Focus: look again when");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_drop, 0.3..=0.98)).on_hover_text("a frame less sharp than this part of the last sharp ones is swept for focus").changed();
+                ui.label("of the last sharp");
             });
+            ui.end_row();
+            ui.label("Focus: range, +- um");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_max_um, 2.0..=300.0).logarithmic(true)).on_hover_text("how far up and down from the expected z a sweep may go; wider if focus is lost, narrower if it runs away to dust").changed();
+            ui.end_row();
+            ui.label("Focus: coarse step, um");
+            ui.horizontal(|ui| {
+                let dof = crate::focus::dof_um(&app.proj.optics().objective);
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_coarse_um, 0.0..=50.0).logarithmic(true).smallest_positive(0.05)).on_hover_text("the wide sweep's step; 0: twice the depth of field. Too big: steps over the focus; too small: slow").changed();
+                ui.label(RichText::new(if app.proj.scan.focus_coarse_um > 0.0 { String::new() } else { format!("auto: {:.2}", 2.0 * dof) }).weak().size(11.0));
+            });
+            ui.end_row();
+            ui.label("Focus: fine step, um");
+            ui.horizontal(|ui| {
+                let dof = crate::focus::dof_um(&app.proj.optics().objective);
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_fine_um, 0.0..=20.0).logarithmic(true).smallest_positive(0.02)).on_hover_text("the fine sweep's step round the best; 0: half the depth of field. Not below the z motor's own step").changed();
+                ui.label(RichText::new(if app.proj.scan.focus_fine_um > 0.0 { String::new() } else { format!("auto: {:.2}", dof / 2.0) }).weak().size(11.0));
+            });
+            ui.end_row();
+            ui.label("Focus: follow every");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_every, 1..=20)).on_hover_text("Precise: a small sweep every this many frames (1: every frame, slowest and surest)").changed();
+                ui.label("frames");
+            });
+            ui.end_row();
+            ui.label("Sharpness gate");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_gate, 0.0..=1.0)).on_hover_text("the frame kept must be this part of the sharpest frame seen at its place, else it is taken again; 0: no gate").changed();
+                ui.label("tries");
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_retries, 0..=5)).changed();
+            });
+            ui.end_row();
+            ui.label("Focus out of range");
+            changed |= ui.checkbox(&mut app.proj.scan.focus_ask, "pause the scan and ask").on_hover_text("the sharpest frame was at the very edge of the range: the surface may lie beyond. The scan waits for you to focus by hand and press Play").changed();
             ui.end_row();
             ui.label("Scale vs focus");
             ui.horizontal(|ui| {
@@ -1120,12 +1165,6 @@ pub fn queue(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
-        if ui.button("Quick scan of every selection without a map").clicked() {
-            let ids: Vec<u32> = app.proj.sample().selections.iter().filter(|s| s.best_scan().is_none()).map(|s| s.id).collect();
-            for id in ids {
-                app.enqueue(id, Mode::Quick);
-            }
-        }
         ui.label(RichText::new("Drag a row by its handle to change the order. Scans with the objective on the microscope go first; for the next objective the queue stops and asks for it. Kept with the project: nothing is lost if the program is closed.").weak().size(11.5));
         ui.separator();
         // the scan running now
@@ -1849,26 +1888,29 @@ pub fn goto_window(app: &mut App, ctx: &egui::Context) {
     }
     let mut open = true;
     let mut go = false;
-    egui::Window::new("Go to").open(&mut open).resizable(false).collapsible(false).default_width(260.0).show(ctx, |ui| {
+    egui::Window::new("Go to").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        egui::Grid::new("goto_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            let mut edited = false;
-            ui.label("x, um");
-            edited |= ui.add(egui::DragValue::new(&mut app.goto_xyz[0]).speed(1.0).fixed_decimals(1)).lost_focus();
+        let field = |ui: &mut egui::Ui, v: &mut f64, dec: usize| ui.add_sized([110.0, 22.0], egui::DragValue::new(v).speed(if dec > 1 { 0.1 } else { 1.0 }).fixed_decimals(dec).suffix(" um"));
+        egui::Grid::new("goto_grid").num_columns(2).spacing([12.0, 8.0]).min_col_width(40.0).show(ui, |ui| {
+            ui.label("x");
+            let r = field(ui, &mut app.goto_xyz[0], 1);
+            go |= r.lost_focus() && enter;
             ui.end_row();
-            ui.label("y, um");
-            edited |= ui.add(egui::DragValue::new(&mut app.goto_xyz[1]).speed(1.0).fixed_decimals(1)).lost_focus();
+            ui.label("y");
+            let r = field(ui, &mut app.goto_xyz[1], 1);
+            go |= r.lost_focus() && enter;
             ui.end_row();
-            ui.checkbox(&mut app.goto_z, "z, um");
+            ui.checkbox(&mut app.goto_z, "z").on_hover_text("ticked: z is set too; else z stays");
             ui.add_enabled_ui(app.goto_z, |ui| {
-                edited |= ui.add(egui::DragValue::new(&mut app.goto_xyz[2]).speed(0.1).fixed_decimals(2)).lost_focus();
+                let r = field(ui, &mut app.goto_xyz[2], 2);
+                go |= r.lost_focus() && enter;
             });
             ui.end_row();
-            go |= edited && enter;
         });
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let can = app.link.stage_pos().is_some();
-            if ui.add_enabled(can, egui::Button::new(RichText::new("Go").strong())).on_hover_text("Enter in a field does the same").clicked() {
+            if ui.add_enabled(can, egui::Button::new(RichText::new("Go").strong()).min_size(egui::vec2(70.0, 26.0))).on_hover_text("Enter in a field does the same").clicked() {
                 go = true;
             }
             if ui.button("Here").on_hover_text("the fields from where the stage is now").clicked() {
@@ -1881,9 +1923,6 @@ pub fn goto_window(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new(format!("{d:.0} um away")).weak().size(11.0));
             }
         });
-        if !app.goto_z {
-            ui.label(RichText::new("z stays (tick z to set it)").weak().size(11.0));
-        }
     });
     if go && app.link.stage_pos().is_some() {
         let [x, y, z] = app.goto_xyz;
@@ -1933,7 +1972,8 @@ pub fn run_corner(app: &mut App, ctx: &egui::Context, map: egui::Rect) {
     });
 }
 
-/// The scans of one selection, in the middle of the screen: pick the map shown and exported.
+/// One selection's seldom-needed things (the pencil on its card), in the middle of the screen: which of its
+/// maps is shown and exported; its placement (again by Align, or as stitched); its frames stitched again.
 pub fn scan_picker(app: &mut App, ctx: &egui::Context) {
     let Some(id) = app.scan_pick else { return };
     let Some(sel) = app.proj.sample().selections.iter().find(|s| s.id == id).cloned() else {
@@ -1942,43 +1982,199 @@ pub fn scan_picker(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut pick: Option<Option<String>> = None;
+    let mut act: Option<&str> = None;
     let now = sel.best_scan().and_then(|b| b.map.clone());
-    egui::Window::new(format!("Scans of {}", sel.name)).id(egui::Id::unique("scan_picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        ui.set_min_width(340.0);
-        if ui.selectable_label(sel.shown.is_none(), "Best, by itself (the newest)").clicked() {
+    egui::Window::new(&sel.name).id(egui::Id::unique("scan_picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.set_min_width(360.0);
+        ui.label(RichText::new("Map shown and exported").strong());
+        if ui.selectable_label(sel.shown.is_none(), "The newest (by itself)").clicked() {
             pick = Some(None);
         }
-        ui.separator();
         let with_map: Vec<_> = sel.scans.iter().rev().filter(|sc| sc.map.is_some()).collect();
         if with_map.is_empty() {
             ui.label(RichText::new("no stitched map yet").weak());
         }
-        for sc in with_map {
-            let m = sc.map.clone().unwrap();
-            let round = sc.variant.as_ref().map(|v| format!(", round {} of {}", v.round, v.of)).unwrap_or_default();
-            let text = format!("{} {}  ({} frames{round})", sc.mode.name(), sc.when, sc.n_frames);
-            if ui.selectable_label(now.as_deref() == Some(m.as_str()) && sel.shown.is_some(), text).clicked() {
-                pick = Some(Some(m));
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            for sc in with_map {
+                let m = sc.map.clone().unwrap();
+                let round = sc.variant.as_ref().map(|v| format!(", round {} of {}", v.round, v.of)).unwrap_or_default();
+                let text = format!("{} {}  ({} frames{round})", sc.mode.name(), sc.when, sc.n_frames);
+                if ui.selectable_label(now.as_deref() == Some(m.as_str()) && sel.shown.is_some(), text).clicked() {
+                    pick = Some(Some(m));
+                }
             }
-        }
+        });
         let failed = sel.scans.iter().filter(|sc| sc.map.is_none()).count();
         if failed > 0 {
-            ui.label(RichText::new(format!("{failed} without a map (not listed)")).weak().size(11.0));
+            ui.label(RichText::new(format!("{failed} scan(s) without a map")).weak().size(11.0));
         }
+        ui.separator();
+        ui.label(RichText::new("Placement").strong());
+        ui.label(RichText::new(if sel.manual { "placed by hand (Move): Align leaves it" } else if sel.aligned { "aligned" } else { "not placed yet" }).weak().size(11.0));
+        ui.horizontal(|ui| {
+            if ui.button("Align again").on_hover_text("placed anew: by its crosses, else onto the map it overlaps most").clicked() {
+                act = Some("align");
+            }
+            if ui.button("As stitched").on_hover_text("every correction off: where the stage had it").clicked() {
+                act = Some("reset");
+            }
+            if sel.scans.iter().any(|sc| !sc.frames.is_empty()) && ui.button("Stitch again").on_hover_text("its last scan's frames stitched once more (a newer MStitch); nothing is scanned").clicked() {
+                act = Some("restitch");
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Drawn").strong());
+            if ui.button("Above").on_hover_text("one up in the list: drawn over the next").clicked() {
+                act = Some("up");
+            }
+            if ui.button("Below").clicked() {
+                act = Some("down");
+            }
+        });
     });
     if let Some(p) = pick {
         if let Some(s) = app.proj.selection_mut(id) {
             if s.shown != p {
                 s.shown = p;
-                // another map: its own placement, aligned anew
+                // another map: its own placement, placed anew
                 s.fix = None;
+                s.aligned = false;
+                s.manual = false;
                 app.auto_align = true;
             }
         }
         app.scan_pick = None;
         app.changed();
     }
+    match act {
+        Some("align") => {
+            if let Some(s) = app.proj.selection_mut(id) {
+                s.aligned = false;
+                s.manual = false;
+            }
+            app.auto_align = true;
+            app.scan_pick = None;
+            app.changed();
+        }
+        Some("reset") => {
+            if let Some(s) = app.proj.selection_mut(id) {
+                s.fix = None;
+                s.aligned = true;
+                s.manual = true;
+            }
+            app.message = format!("{}: as stitched, and left so (Align again to place it)", sel.name);
+            app.scan_pick = None;
+            app.changed();
+        }
+        Some("restitch") => {
+            app.restitch(id);
+            app.scan_pick = None;
+        }
+        Some(w @ ("up" | "down")) => {
+            let v = &mut app.proj.sample_mut().selections;
+            if let Some(k) = v.iter().position(|x| x.id == id) {
+                if w == "up" && k > 0 {
+                    v.swap(k, k - 1);
+                } else if w == "down" && k + 1 < v.len() {
+                    v.swap(k, k + 1);
+                }
+            }
+            app.changed();
+        }
+        _ => {}
+    }
     if !open {
         app.scan_pick = None;
     }
+}
+
+/// Export: what goes out and how.
+pub fn export_window(app: &mut App, ctx: &egui::Context) {
+    if !app.export_open {
+        return;
+    }
+    let mut open = true;
+    let mut go = false;
+    let mut changed = false;
+    egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).default_width(380.0).default_pos([520.0, 70.0]).show(ctx, |ui| {
+        ui.label(RichText::new("Selections").strong());
+        let n = app.proj.sample().selections.len();
+        if n == 0 {
+            ui.label(RichText::new("no selections yet").weak());
+        }
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for k in 0..n {
+                let has = app.proj.sample().selections[k].best_scan().is_some();
+                let s = &mut app.proj.sample_mut().selections[k];
+                ui.horizontal(|ui| {
+                    changed |= ui.add_enabled(has, egui::Checkbox::new(&mut s.export, &s.name)).on_disabled_hover_text("no stitched map yet").changed();
+                    if !has {
+                        ui.label(RichText::new("no map").weak().size(11.0));
+                    }
+                });
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.small_button("All").clicked() {
+                for s in app.proj.sample_mut().selections.iter_mut() {
+                    s.export = s.best_scan().is_some();
+                }
+                changed = true;
+            }
+            if ui.small_button("None").clicked() {
+                for s in app.proj.sample_mut().selections.iter_mut() {
+                    s.export = false;
+                }
+                changed = true;
+            }
+        });
+        ui.separator();
+        egui::Grid::new("export_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            let sc = &mut app.proj.scan;
+            ui.label("Picture quality");
+            ui.horizontal(|ui| {
+                for (k, name, tip) in [(1usize, "Full", "every pixel of the map"), (2, "Half", "half the resolution: a quarter of the size"), (4, "Quarter", "a quarter of the resolution: quick to open")] {
+                    changed |= ui.selectable_value(&mut sc.export_scale, k, name).on_hover_text(tip).changed();
+                }
+            });
+            ui.end_row();
+            ui.label("Layer transparency, %");
+            changed |= ui.add(egui::Slider::new(&mut sc.export_transparency, 0..=90)).on_hover_text("AutoCAD's transparency of each selection's layer (changeable there); the pictures themselves are whole").changed();
+            ui.end_row();
+            ui.label("Squares overlap, um");
+            changed |= ui.add(egui::Slider::new(&mut sc.export_pad_um, 0.0..=200.0)).on_hover_text("each square's picture reaches this far past its crosses; 0: edge to edge").changed();
+            ui.end_row();
+            ui.label("Save as");
+            ui.horizontal(|ui| {
+                changed |= ui.selectable_value(&mut sc.export_zip, false, "Folder").changed();
+                changed |= ui.selectable_value(&mut sc.export_zip, true, "Zip archive").on_hover_text("one .zip instead of the folder (to send)").changed();
+            });
+            ui.end_row();
+            ui.label("Lab journal");
+            changed |= ui.checkbox(&mut sc.journal, "with it").on_hover_text("journal.pdf and journal.md beside the drawing").changed();
+            ui.end_row();
+        });
+        ui.separator();
+        let busy = app.export.as_ref().is_some_and(|e| e.lock().unwrap().result.is_none());
+        let ticked = app.proj.sample().selections.iter().filter(|s| s.export && s.best_scan().is_some()).count();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy && ticked > 0 && app.proj.sample().lattice.is_some(), egui::Button::new(RichText::new("Export").strong()).min_size(egui::vec2(110.0, 30.0))).clicked() {
+                go = true;
+            }
+            if app.proj.sample().lattice.is_none() {
+                ui.label(RichText::new("needs the lattice: 2 signed crosses").color(Color32::from_rgb(240, 170, 60)).size(11.0));
+            } else {
+                ui.label(RichText::new(format!("{ticked} selection(s); maps are aligned first, by themselves")).weak().size(11.0));
+            }
+        });
+    });
+    if changed {
+        app.changed();
+    }
+    if go {
+        app.start_export();
+        open = false;
+    }
+    app.export_open = open;
 }

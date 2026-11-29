@@ -33,6 +33,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.follow = false;
         }
     }
+    if let Some(e) = app.zoom_to.take() {
+        let unit = View { center: e.center(), scale: 1.0, rect, flip_x: app.flip_x, flip_y: app.flip_y, swap: app.swap, turn };
+        let c = e.corners().map(|q| unit.dir_to_screen(geom::sub(q, e.center())));
+        let zw = c.iter().map(|q| q[0]).fold(f64::MIN, f64::max) - c.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+        let zh = c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) - c.iter().map(|q| q[1]).fold(f64::MAX, f64::min);
+        app.scale = ((rect.width() as f64 / zw.max(1.0)).min(rect.height() as f64 / zh.max(1.0)) * 0.85).clamp(0.002, 50.0);
+        app.center = e.center();
+    }
     let mut view = View { center: app.center, scale: app.scale, rect, flip_x: app.flip_x, flip_y: app.flip_y, swap: app.swap, turn };
     let ctx = ui.ctx().clone();
     let stage = app.link.stage_pos();
@@ -81,7 +89,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // stitched maps: bottom of the list first, so the top of the list lies on top
     let sample = app.proj.sample().clone();
     // every map, whatever objective took it
-    for s in sample.selections.iter().rev().filter(|s| s.visible) {
+    for s in sample.selections.iter().rev() {
         if let Some(m) = s.best_scan().and_then(|sc| sc.map.clone()) {
             if let (Some(p), Some(raw)) = (app.maps.get_mut(&m), app.map_raw.get(&m)) {
                 // where the map stands: as stitched, then Align's correction
@@ -92,7 +100,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
-    for s in sample.selections.iter().rev().filter(|s| s.visible) {
+    for s in sample.selections.iter().rev() {
         selection(&painter, &view, s, app.focus == Some(s.id), &app.proj.tags);
     }
     live(app, &ctx, &painter, &view, &mut budget);
@@ -215,10 +223,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.link.send(json!({"cmd": "goto", "x": h[0], "y": h[1]}));
         }
     }
+    // where the right button went down (under the menu the map is no longer hovered: the button had vanished)
+    if resp.secondary_clicked() {
+        app.menu_at = hover;
+    }
     resp.context_menu(|ui| {
-        if let Some(h) = hover {
+        if let Some(h) = app.menu_at {
             if ui.button(format!("Move the stage here ({:.0}, {:.0})", h[0], h[1])).clicked() {
                 app.link.send(json!({"cmd": "goto", "x": h[0], "y": h[1]}));
+                app.message = format!("stage to ({:.1}, {:.1}) um", h[0], h[1]);
+                ui.close();
+            }
+            if ui.button("Centre the view here").clicked() {
+                app.center = h;
+                app.follow = false;
                 ui.close();
             }
         }
@@ -228,10 +246,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     scale_bar(&painter, &view);
 
-    // follow the stage while it moves, unless the operator panned away
+    // Follow (F): the view goes with the stage, but only when the stage nears the edge of what is seen (the view
+    // does not jump back to the stage after every look around)
     if app.follow {
         if let Some(p) = stage {
-            app.center = [p[0], p[1]];
+            let s = view.to_screen([p[0], p[1]]);
+            let inner = rect.shrink2(egui::vec2(rect.width() * 0.15, rect.height() * 0.15));
+            if !inner.contains(s) {
+                app.center = [p[0], p[1]];
+            }
         }
     }
     for t in app.thumbs.iter_mut() {
@@ -254,8 +277,7 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     if let Some(id) = app.nudging {
         if app.keys.pressed(ui, Act::Done) || app.keys.pressed(ui, Act::Cancel) {
             app.nudging = None;
-            app.message = "map moved; aligning it to the crosses".into();
-            app.auto_align = true;
+            app.message = "map moved: it stays where you put it (the pencil on its card: Align again / As stitched)".into();
             return;
         }
         // one pixel as seen: a map pixel, or a screen pixel when zoomed out (a map pixel is then too small to see)
@@ -299,7 +321,6 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     let queued = app.link.state.lock().unwrap().telemetry["queue"].as_u64().unwrap_or(0);
     if (d[0] != 0.0 || d[1] != 0.0) && queued < 2 && stage.is_some() {
         app.link.send(json!({"cmd": "move", "dx": d[0], "dy": d[1]}));
-        app.follow = true;
     }
     // focus by hand: the . / , keys (with > / < on them) or PageUp / PageDown move z by the step in Settings;
     // with Shift held (> and < themselves) five steps
@@ -397,8 +418,13 @@ fn selection(painter: &egui::Painter, view: &View, s: &crate::project::Selection
     let [r, g, b] = s.color;
     let col = Color32::from_rgb(r, g, b);
     let w = if focused { 3.0 } else { 1.5 };
-    outline(painter, view, &s.rect, Stroke::new(w, col));
-    let pts: Vec<Pos2> = s.rect.corners().iter().map(|p| view.to_screen(*p)).collect();
+    // the frame goes with its map: where Align or a Move by hand put it
+    let c0 = s.rect.center();
+    let d = s.fix.map(|f| geom::sub(f.apply(c0), c0)).unwrap_or([0.0, 0.0]);
+    let moved = Rect { x0: s.rect.x0 + d[0], y0: s.rect.y0 + d[1], x1: s.rect.x1 + d[0], y1: s.rect.y1 + d[1] };
+    let s_rect = &moved;
+    outline(painter, view, s_rect, Stroke::new(w, col));
+    let pts: Vec<Pos2> = s_rect.corners().iter().map(|p| view.to_screen(*p)).collect();
     if s.best_scan().is_none() {
         painter.add(Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(r, g, b, 25), Stroke::NONE));
     }
@@ -416,7 +442,7 @@ fn selection(painter: &egui::Painter, view: &View, s: &crate::project::Selection
         x = rr.right() + 4.0;
     }
     // centre of mass
-    let c = view.to_screen(s.rect.center());
+    let c = view.to_screen(s_rect.center());
     painter.circle_stroke(c, 4.0, Stroke::new(1.5, col));
 }
 
@@ -497,34 +523,43 @@ fn live(app: &mut App, ctx: &egui::Context, painter: &egui::Painter, view: &View
     painter.line_segment([c - egui::vec2(0.0, 14.0), c + egui::vec2(0.0, 14.0)], Stroke::new(1.0, ch));
 }
 
-/// A cross where the operator clicked: refined on the stitched map under the click, numbered after the last one.
+/// A cross where the operator clicked: its centre found on the stitched map under the click (the topmost one
+/// there); it belongs to that map and goes with it.
 fn add_cross(app: &mut App, at: P2) {
     let sample = app.proj.sample().clone();
+    let design = sample.design.is_some();
     let mut p = at;
     let mut refined = false;
-    let mut on_sel = None;
-    for s in sample.selections.iter().filter(|s| s.visible && s.rect.contains(at)) {
-        // the map where it is drawn now (its correction included), the topmost one under the click
+    let mut on: Option<(u32, Option<geom::Affine>)> = None;
+    for s in sample.selections.iter().filter(|s| s.opacity > 0.02) {
+        // the map where it is drawn now (its correction included)
         let Some((pic, place)) = app.map_of(s) else { continue };
-        let inv = place.inverse();
-        let uv = inv.apply(at);
-        let radius = (25.0 / place.scale()).clamp(12.0, 120.0) as usize; // about 25 um around the click
-        if let Some((u, v)) = cross::refine(pic.pyr.base(), uv[0], uv[1], radius) {
+        let uv = place.inverse().apply(at);
+        let (w, h) = pic.size();
+        if uv[0] < 0.0 || uv[1] < 0.0 || uv[0] >= w as f64 || uv[1] >= h as f64 || pic.pyr.base().sample(uv[0], uv[1]).is_none() {
+            continue;
+        }
+        // around the click: a little more than the arms of the drawing's crosses; else about 15 um
+        let radius = ((if design { 10.0 } else { 15.0 }) / place.scale()).clamp(12.0, 400.0) as usize;
+        let arm = design.then(|| (5.0 / place.scale()).round() as usize);
+        if let Some((u, v)) = cross::refine_arm(pic.pyr.base(), uv[0], uv[1], radius, arm) {
             p = place.apply([u, v]);
             refined = true;
-            on_sel = Some(s.id);
         }
+        on = Some((s.id, s.fix));
         break;
     }
-    // no numbers of our own: the operator signs the cross (X, Y) in the Lattice panel
     let s = app.proj.sample_mut();
     // the first map crosses are marked on is the base: the lattice belongs to it
     if s.lattice_sel.is_none_or(|id| !s.selections.iter().any(|x| x.id == id)) {
-        s.lattice_sel = on_sel;
+        s.lattice_sel = on.map(|o| o.0);
     }
-    s.crosses.push(crate::project::Cross { at: p, label: None });
+    let raw = on.map(|(_, fix)| fix.map(|f| f.inverse().apply(p)).unwrap_or(p));
+    s.crosses.push(crate::project::Cross { at: p, label: None, sel: on.map(|o| o.0), raw });
     let _ = s.refit();
-    app.message = if refined { format!("cross at ({:.2}, {:.2}) um, centre found on the map: sign its X, Y on the right", p[0], p[1]) } else { "cross where clicked (no clear cross on a map there): sign its X, Y on the right".into() };
+    // its numbers typed right away: X, Y and Enter
+    app.cross_focus = Some(s.crosses.len() - 1);
+    app.message = if refined { "cross found on the map: type its X, Y and press Enter".into() } else { "no clear cross there, marked where clicked: type its X, Y and press Enter (or delete it and click closer)".into() };
     app.changed();
 }
 
@@ -546,7 +581,7 @@ fn pick_white(app: &mut App, at: P2) {
         seen = probe(p);
     }
     if seen.is_none() {
-        for s in app.proj.sample().selections.iter().filter(|s| s.visible) {
+        for s in app.proj.sample().selections.iter() {
             if let Some(p) = s.best_scan().and_then(|sc| sc.map.as_ref()).and_then(|m| app.maps.get(m)) {
                 if let Some(c) = probe(p) {
                     seen = Some(c);

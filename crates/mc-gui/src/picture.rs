@@ -114,6 +114,9 @@ impl Picture {
         let (w, h) = self.size();
         // screen pixels per level-0 pixel -> the level that gives about one picture pixel per screen pixel
         let s = self.to_stage.scale() * view.scale;
+        if !s.is_finite() || s <= 0.0 || w == 0 || h == 0 {
+            return false;
+        }
         let lvl = ((1.0 / s).log2().floor().max(0.0) as usize).min(self.pyr.levels.len() - 1);
         let k = (1usize << lvl) as f64;
         // the picture area on screen, in level-0 pixels
@@ -133,6 +136,11 @@ impl Picture {
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
                 let key = (lvl, tx, ty);
+                // a level is its parent halved, rounded down: the last tile of a coarse level may not exist
+                // (an empty texture crashed the renderer)
+                if tx * TILE >= level.w || ty * TILE >= level.h {
+                    continue;
+                }
                 if !self.tiles.contains_key(&key) {
                     if *budget == 0 {
                         missing = true;
@@ -176,7 +184,7 @@ impl Picture {
 
     /// Free tiles not drawn for a while (keeps GPU memory bounded).
     pub fn evict(&mut self, frame_no: u64, keep_frames: u64) {
-        self.tiles.retain(|_, (_, used)| frame_no - *used <= keep_frames);
+        self.tiles.retain(|_, (_, used)| frame_no.saturating_sub(*used) <= keep_frames);
     }
 
     pub fn tile_count(&self) -> usize {

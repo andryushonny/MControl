@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.6.47
+Stability
+- Crashes found and closed: a map's coarse level could ask for a tile that does not exist (an empty texture closed the program while zooming); maps no longer shown (older stitches) stayed in memory until it ran out; a map that could not be read was read again every frame. A map too large for the memory is refused with a message. Any crash now leaves a note in MControl/crash.log in the home folder.
+- Nothing is stitched again by itself any more (only scans whose stitching failed, when MStitch is updated). Switching samples no longer starts anything.
+
+Placing maps (Align)
+- Each map is placed once, by itself, and then left alone: the base map (where the lattice's crosses were marked) stays; a map with signed crosses of its own goes where they say (one cross: a shift; two or more: a shift and a turn); every other map is shifted onto the placed map it overlaps most, by the picture in the overlap; without an overlap, by lattice crosses found on it. Nothing is stretched.
+- A cross belongs to the map it was marked on and goes with it. Crosses on several selections: those of the base carry the lattice, the others place their maps.
+- Move is the last word: a map moved by hand stays where it was put (Align skips it, the others come onto it); its frame on the map moves with it. Under the pencil: Align again, As stitched.
+- Crosses no longer pull frames while stitching: a map is stitched by its frames' overlaps alone.
+- Export cuts every square exactly along the lattice (squares were bent each to the crosses found at its corners, which tore the picture when a number was taken for a cross).
+- Crosses are found by a new detector made for faint ones beside bright numbers: two long thin lines of one shade through a point; numbers, specks and edges do not qualify. Sub-pixel from medians along the arms.
+- Overlap matching ignores uneven light, needs a match that stands out (bare substrate matches nothing), and works between objectives.
+- "N frames apart from the rest" only for frames really apart (bare-substrate frames sit where the stage had them, and are not reported).
+
+Focus
+- Finding focus is a sweep now, not a climb: frames from the top of a range down, the sharpest of all wins, the range doubling while the best is at its edge; then a fine sweep and the peak. The final frame is approached from above like every frame of the sweep (it was approached from below: z backlash put it off the peak).
+- Sharpness counts faint edges (noise taken off block by block, not pixel by pixel).
+- Settings, Detailed: range, coarse and fine step, how often, the sharpness gate (the frame kept must be nearly the sharpest seen at its place, else taken again), and pausing the scan when focus runs out of range.
+- Focus points set for an objective: the autofocus is off for scans with it.
+
+Interface
+- Cards: the export box (off for a new selection) and the entity mark in the top right corner; two plain rows of buttons in the order of use; View (was Go), Show (fits the view to the selection), Move, notes, pencil (its maps, placement, Stitch again, order), bin.
+- Top bar in the order of use: tools, Light, Focus, Snap, Go to, objective, Export; the rest under More. Fit removed; Clear preview is Clear.
+- Export window: selections, picture quality (full / half / quarter), layer transparency, overlap, folder or zip (not both), journal.
+- Crosses: click, type "X Y", Enter (the field has the keyboard already); no Sign button. Fit to all crosses removed.
+- "Move the stage here" in the map's right-click menu works again. The view no longer jumps to the stage after an arrow key; Follow keeps the stage in view without recentring all the time.
+- Go to window tidied. Quick scan of every selection removed. A selection can always be queued (the queue runs unless paused).
+
 ## 0.6.46
 - Maps over each other: the overlap match looks much further (a quarter of the overlap, 30 to 150 um) — a map placed by the stage alone was often farther off than the 20 um looked at, and stayed doubled.
 - Play / pause and the emergency stop the same size, above the scale bar (no longer over its number).
