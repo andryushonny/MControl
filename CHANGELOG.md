@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.39
+- *Go to* window (button or `G`): type x, y (and z, if ticked) and the stage goes there; *Here* fills in where it stands, Enter in a field goes.
+- Settings scroll when they do not fit the screen; the top bar wraps to a second row on a narrow screen.
+- Server: a serial port error (E307) under a command now opens the port again at once (it used to wait for a quiet moment), also under another COM name if the USB serial port came back renamed; motors are switched on again by the next move instead of right at reopening (switching them on is what upsets the port).
+
 ## 0.6.38
 - Focus points (tool *Focus pts*, `P`): Enter marks the stage's x, y, z for the objective on (each objective and sample its own); a click removes one. Scans start every frame at the z of the 4 nearest points weighted by 1/distance (autofocus, if on, refines from there); a selection's *Go* goes to that z too; the z under the cursor shown on the map.
 - Export: every picture next to `drawing.dxf` in one folder, `<selection>_X_Y.png`, referred to as `.\<selection>_X_Y.png` (as AutoCAD writes it), so a DWG saved there finds them.

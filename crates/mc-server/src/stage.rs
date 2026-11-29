@@ -211,7 +211,15 @@ fn run(mut w: Worker, rx: Receiver<(Job, Sender<McResult<Value>>)>) {
             Ok((job, rtx)) => {
                 let r = job(&mut w);
                 last_check = now_ns();
+                // the USB serial port broke under a command (Windows: the controller's USB hiccups when motors
+                // start): open it again right away, so the next command works; this one is reported as failed
+                let broken = matches!(&r, Err(e) if e.code == "E307");
                 let _ = rtx.send(r);
+                if broken && w.ctl.name != "sim" {
+                    w.shared.lock().unwrap().link_ok = false;
+                    w.keepalive();
+                    last_check = now_ns();
+                }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // idle: keep the link to the controller alive and checked, reopen it if it went away
@@ -286,6 +294,19 @@ impl Worker {
             // close the old handle before opening again (Windows: one program per port)
             self.ctl = Controller::closed(&name);
         }
+        std::thread::sleep(Duration::from_millis(300));
+        // the same port; if it is gone and one other USB serial port is there, that one (re-enumerated)
+        let name = if name != "sim" && !Controller::ports().contains(&name) {
+            match Controller::ports().as_slice() {
+                [only] => {
+                    warn!("STAGE", "{name} is gone; trying {only}");
+                    only.clone()
+                }
+                _ => name,
+            }
+        } else {
+            name
+        };
         let reopened = Controller::open(&name).and_then(|c| {
             self.ctl = c;
             self.handshake()
@@ -301,8 +322,9 @@ impl Worker {
                 if light > 0 {
                     let _ = self.ctl.cmd(C::LIGHT, &(light as u16).to_be_bytes(), 1000);
                 }
+                // motors: switched on again by the next move (switching them on can itself upset the USB port)
                 if motors {
-                    let _ = self.ctl.cmd(C::TURN_MOTOR, &[1], 1000);
+                    self.shared.lock().unwrap().motors = false;
                 }
                 info!("STAGE", "Controller {name} back");
             }

@@ -7,7 +7,8 @@ use serde_json::json;
 
 pub fn top(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("top").show(ui, |ui| {
-        ui.horizontal(|ui| {
+        // wraps to a second row on a narrow screen (nothing falls off the right edge)
+        ui.horizontal_wrapped(|ui| {
 
             use crate::keys::Act;
             for (t, name, act) in [(Tool::Explore, "Explore", Act::Explore), (Tool::Select, "Select", Act::Select), (Tool::Lattice, "Lattice", Act::Lattice), (Tool::Focus, "Focus pts", Act::FocusPoints)] {
@@ -41,6 +42,9 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             let busy_f = app.focusing.is_some();
             if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("find focus here (as a scan does); by hand: . and , keys (Shift: x5)").clicked() {
                 app.focus_here();
+            }
+            if ui.add(egui::Button::new(with_key("Go to", app.keys.text(crate::keys::Act::GoTo))).selected(app.goto_open)).on_hover_text("type x, y (z) and move the stage there").clicked() {
+                app.open_goto();
             }
             if ui.button("Summary").on_hover_text("how well each stitch went: its numbers, targets and their history").clicked() {
                 app.summary_open = !app.summary_open;
@@ -620,7 +624,9 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
 pub fn settings(app: &mut App, ctx: &egui::Context) {
     let mut open = app.settings_open;
     let mut changed = false;
-    egui::Window::new("Settings").open(&mut open).resizable(false).show(ctx, |ui| {
+    let max_h = (ctx.content_rect().height() - 80.0).max(200.0);
+    egui::Window::new("Settings").open(&mut open).resizable(false).max_height(max_h).show(ctx, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([true, false]).max_height(max_h).show(ui, |ui| {
         egui::Grid::new("set").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label("Server");
             ui.horizontal(|ui| {
@@ -959,7 +965,8 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.end_row();
         });
         ui.separator();
-        ui.label(RichText::new("Keys: arrows move the picture that way on the screen (Shift: 1/10, Ctrl: a whole field), Space stops (and switches the laser off), . and , (or PageUp / PageDown) move z by the step, with Shift (> <) five steps, F2 light, Shift+F3 laser on / F3 off, F follows the stage, Home shows the whole sample, E/S/L tools, Esc cancels a selection. Mouse: drag pans, wheel zooms, double click moves the stage there.").weak().size(11.5));
+        ui.label(RichText::new("Keys: arrows move the picture that way on the screen (Shift: 1/10, Ctrl: a whole field), Space stops, . and , (or PageUp / PageDown) move z by the step, with Shift (> <) five steps, F2 light, F follows the stage, Home shows the whole sample, E/S/L/P tools, G Go to, Esc cancels a selection. Mouse: drag pans, wheel zooms, double click moves the stage there.").weak().size(11.5));
+        });
     });
     app.settings_open = open;
     if changed {
@@ -1909,5 +1916,63 @@ pub fn markdown(ui: &mut egui::Ui, text: &str) {
         } else {
             inline(ui, s, body, false);
         }
+    }
+}
+
+/// Go to: x, y (and z) typed in, the stage moves there. Starts at where the stage is.
+pub fn goto_window(app: &mut App, ctx: &egui::Context) {
+    if !app.goto_open {
+        return;
+    }
+    let mut open = true;
+    let mut go = false;
+    egui::Window::new("Go to").open(&mut open).resizable(false).collapsible(false).default_width(260.0).show(ctx, |ui| {
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        egui::Grid::new("goto_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            let mut edited = false;
+            ui.label("x, um");
+            edited |= ui.add(egui::DragValue::new(&mut app.goto_xyz[0]).speed(1.0).fixed_decimals(1)).lost_focus();
+            ui.end_row();
+            ui.label("y, um");
+            edited |= ui.add(egui::DragValue::new(&mut app.goto_xyz[1]).speed(1.0).fixed_decimals(1)).lost_focus();
+            ui.end_row();
+            ui.checkbox(&mut app.goto_z, "z, um");
+            ui.add_enabled_ui(app.goto_z, |ui| {
+                edited |= ui.add(egui::DragValue::new(&mut app.goto_xyz[2]).speed(0.1).fixed_decimals(2)).lost_focus();
+            });
+            ui.end_row();
+            go |= edited && enter;
+        });
+        ui.horizontal(|ui| {
+            let can = app.link.stage_pos().is_some();
+            if ui.add_enabled(can, egui::Button::new(RichText::new("Go").strong())).on_hover_text("Enter in a field does the same").clicked() {
+                go = true;
+            }
+            if ui.button("Here").on_hover_text("the fields from where the stage is now").clicked() {
+                if let Some(p) = app.link.stage_pos() {
+                    app.goto_xyz = [p[0], p[1], p[2]];
+                }
+            }
+            if let Some(p) = app.link.stage_pos() {
+                let d = ((app.goto_xyz[0] - p[0]).powi(2) + (app.goto_xyz[1] - p[1]).powi(2)).sqrt();
+                ui.label(RichText::new(format!("{d:.0} um away")).weak().size(11.0));
+            }
+        });
+        if !app.goto_z {
+            ui.label(RichText::new("z stays (tick z to set it)").weak().size(11.0));
+        }
+    });
+    if go && app.link.stage_pos().is_some() {
+        let [x, y, z] = app.goto_xyz;
+        if app.goto_z {
+            app.link.send(json!({"cmd": "goto", "x": x, "y": y, "z": z}));
+        } else {
+            app.link.send(json!({"cmd": "goto", "x": x, "y": y}));
+        }
+        app.act("goto", json!({"x": x, "y": y, "z": if app.goto_z { Some(z) } else { None }}));
+        app.message = format!("going to ({x:.1}, {y:.1}{})", if app.goto_z { format!(", z {z:.2}") } else { String::new() });
+    }
+    if !open {
+        app.goto_open = false;
     }
 }

@@ -25,13 +25,14 @@ pub enum Act {
     Select,
     Lattice,
     FocusPoints,
+    GoTo,
     Cancel,
     Done,
 }
 
-pub const ALL: [Act; 20] = [
+pub const ALL: [Act; 21] = [
     Act::Left, Act::Right, Act::Up, Act::Down, Act::ZUp, Act::ZDown, Act::ZUp2, Act::ZDown2, Act::Stop, Act::Light,
-    Act::Focus, Act::Snap, Act::Follow, Act::Fit, Act::Explore, Act::Select, Act::Lattice, Act::FocusPoints, Act::Cancel, Act::Done,
+    Act::Focus, Act::Snap, Act::Follow, Act::Fit, Act::Explore, Act::Select, Act::Lattice, Act::FocusPoints, Act::GoTo, Act::Cancel, Act::Done,
 ];
 
 impl Act {
@@ -55,6 +56,7 @@ impl Act {
             Act::Select => "select",
             Act::Lattice => "lattice",
             Act::FocusPoints => "focus_points",
+            Act::GoTo => "goto",
             Act::Cancel => "cancel",
             Act::Done => "done",
         }
@@ -80,6 +82,7 @@ impl Act {
             Act::Select => "Tool: Select",
             Act::Lattice => "Tool: Lattice",
             Act::FocusPoints => "Tool: Focus points",
+            Act::GoTo => "Go to x, y, z (window)",
             Act::Cancel => "Cancel (a selection being drawn, Move map)",
             Act::Done => "Done (Move map)",
         }
@@ -111,6 +114,7 @@ impl Act {
             Act::Select => k(Key::S),
             Act::Lattice => k(Key::L),
             Act::FocusPoints => k(Key::P),
+            Act::GoTo => k(Key::G),
             Act::Cancel => k(Key::Escape),
             Act::Done => k(Key::Enter),
         }

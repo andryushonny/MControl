@@ -311,6 +311,9 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     if app.keys.pressed(ui, Act::Focus) {
         app.focus_here();
     }
+    if app.keys.pressed(ui, Act::GoTo) {
+        app.open_goto();
+    }
     if app.keys.pressed(ui, Act::Snap) {
         app.link.send(json!({"cmd": "snap"}));
     }

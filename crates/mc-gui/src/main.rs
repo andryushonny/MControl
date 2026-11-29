@@ -202,6 +202,10 @@ pub struct App {
     /// a flat field being taken
     pub flat_job: Option<Arc<Mutex<flat::Job>>>,
     pub summary_open: bool,
+    /// Go to: the stage to x, y (and z if ticked) typed in
+    pub goto_open: bool,
+    pub goto_xyz: [f64; 3],
+    pub goto_z: bool,
     /// a change of the sample's crosses waiting for a second choice
     pub design_confirm: Option<String>,
     /// the stitch shown in Summary (its map folder, relative)
@@ -312,6 +316,9 @@ impl App {
             corner_shown: false,
             arrows_move_stage: stored("arrows_move_stage").as_deref() == Some("true"),
             summary_open: false,
+            goto_open: false,
+            goto_xyz: [0.0; 3],
+            goto_z: false,
             design_confirm: None,
             summary_pick: None,
             settings_open: false,
@@ -1425,6 +1432,16 @@ impl App {
         self.link.send(serde_json::json!({"cmd": "light", "level": level}));
     }
 
+    /// Open (or close) the Go to window, its fields at where the stage is.
+    pub fn open_goto(&mut self) {
+        self.goto_open = !self.goto_open;
+        if self.goto_open {
+            if let Some(p) = self.link.stage_pos() {
+                self.goto_xyz = [p[0], p[1], p[2]];
+            }
+        }
+    }
+
     /// A focus point here: the stage's x, y, z for the objective on.
     pub fn mark_focus(&mut self) {
         let Some(p) = self.link.stage_pos() else {
@@ -1743,6 +1760,7 @@ impl eframe::App for App {
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
+        panels::goto_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
         panels::objective_hint(self, ui.ctx());
         // the queue kept with the project; time in each tool

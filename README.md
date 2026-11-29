@@ -102,6 +102,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Stop `Space` | stops the stage and the scan, pauses the queue |
 | Light | on / off (level in Settings) |
 | Focus | autofocus here |
+| Go to `G` | a small window: type x, y (and z) and the stage goes there |
 | Summary | how well each stitch went (below) |
 | Keys | every action and its key; change any of them |
 | Controls | how the picture stands on the screen, which way the arrows move, the camera's orientation, from a corner of the substrate |
