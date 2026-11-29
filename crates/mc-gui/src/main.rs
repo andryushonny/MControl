@@ -1752,7 +1752,8 @@ impl eframe::App for App {
         if self.tool == Tool::Lattice {
             panels::right(self, ui);
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_gray(24))).show(ui, |ui| map::show(self, ui));
+        let map_rect = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::from_gray(24))).show(ui, |ui| map::show(self, ui)).response.rect;
+        panels::run_corner(self, ui.ctx(), map_rect);
         panels::settings(self, ui.ctx());
         panels::queue(self, ui.ctx());
         panels::controls(self, ui.ctx());

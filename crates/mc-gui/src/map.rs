@@ -38,7 +38,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let stage = app.link.stage_pos();
 
     // ---- input: pan, zoom, keys
-    if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) {
+    // Move map: the left button drags that selection's map (the others still pan the view)
+    if let (Some(id), true) = (app.nudging, resp.dragged_by(egui::PointerButton::Primary)) {
+        let d = resp.drag_delta();
+        if d != egui::Vec2::ZERO {
+            let a = view.to_stage(rect.center());
+            let b = view.to_stage(rect.center() + d);
+            app.nudge(id, geom::sub(b, a));
+        }
+    } else if resp.dragged_by(egui::PointerButton::Primary) || resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) {
         let d = resp.drag_delta();
         let a = view.to_stage(rect.center());
         let b = view.to_stage(rect.center() - d);
@@ -250,7 +258,9 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
             app.message = "map moved; Align maps to the lattice refines it".into();
             return;
         }
-        let px = app.proj.sample().selections.iter().find(|s| s.id == id).and_then(|s| app.map_of(s)).map(|(_, a)| a.scale()).unwrap_or(1.0);
+        // one pixel as seen: a map pixel, or a screen pixel when zoomed out (a map pixel is then too small to see)
+        let px = app.proj.sample().selections.iter().find(|s| s.id == id).and_then(|s| app.map_of(s)).map(|(_, a)| a.scale()).unwrap_or(0.0);
+        let px = px.max(1.0 / view.scale.max(1e-9));
         let step = px * if shift { 10.0 } else { 1.0 };
         for (k, dx, dy) in [(Act::Left, -1.0, 0.0), (Act::Right, 1.0, 0.0), (Act::Up, 0.0, -1.0), (Act::Down, 0.0, 1.0)] {
             if app.keys.pressed(ui, k) {

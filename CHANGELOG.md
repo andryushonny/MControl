@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.42
+- Play / pause, big, in the map's bottom right corner, with an emergency stop beside it; Stop gone from the top bar (Space still stops).
+- Move (was Move map): drag the selection's map with the left button to lay it over the others; the arrows move it one pixel as seen (a screen pixel when zoomed out: a map pixel was too small to see), Shift ten.
+- Mark entity: the classes in one centred column, all the same width; a cross beside the mark takes it off.
+- Notes: plain text in a small window beside the map (no toolbar, no preview); its size and place kept from the last time. The window no longer grows out to the whole screen.
+- Cards: a scan without a map says just "no map" (the reason on hover).
+
 ## 0.6.41
 - Export: the drawing's classes now in the same order as the hand-fixed drawing that showed its pictures (the raster classes first, none from the template in between), so AutoCAD / TrueView show the pictures on opening.
 - "MStitch failed" says where in MStitch it failed (the traceback's last place), not only the error.

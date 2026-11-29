@@ -31,9 +31,6 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
                 app.link.send(json!({"cmd": "snap"}));
             }
-            if ui.button(RichText::new(with_key("Stop", app.keys.text(crate::keys::Act::Stop))).color(Color32::from_rgb(255, 120, 100))).on_hover_text("stops the stage and the scan; the queue pauses").clicked() {
-                app.stop_all();
-            }
             let (light, _, _) = app.link.lamps();
             let lt = if light > 0 { RichText::new(format!("Light {light}")).color(Color32::from_rgb(250, 220, 120)) } else { RichText::new("Light off") };
             if ui.button(lt).on_hover_text("F2: on / off (level in Settings)").clicked() {
@@ -291,19 +288,36 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                             }
                             None => {}
                         }
+                        // marked by mistake: the cross takes the mark off
+                        if now.is_some() && ui.add(egui::Button::new(RichText::new("x").size(11.0)).small().frame(false)).on_hover_text("take the mark off").clicked() {
+                            s.tags.clear();
+                            changed = true;
+                        }
                         ui.menu_button(if now.is_some() { "Mark entity..." } else { "Mark entity" }, |ui| {
-                            for t in &tags {
-                                if tag_chip(ui, t, now.as_deref() == Some(t.name.as_str())).clicked() {
-                                    s.tags = vec![t.name.clone()];
-                                    changed = true;
-                                    ui.close();
+                            // one column, centred, all chips the same width
+                            let w = tags.iter().map(|t| t.name.chars().count()).max().unwrap_or(6).max(6) as f32 * 7.5 + 24.0;
+                            ui.set_min_width(w + 16.0);
+                            ui.vertical_centered(|ui| {
+                                for t in &tags {
+                                    let col = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
+                                    let on = now.as_deref() == Some(t.name.as_str());
+                                    let text = RichText::new(&t.name).size(12.0).color(if on { Color32::BLACK } else { col });
+                                    let b = egui::Button::new(text).fill(if on { col } else { Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, col)).corner_radius(8.0).min_size(egui::vec2(w, 22.0));
+                                    if ui.add(b).clicked() {
+                                        s.tags = vec![t.name.clone()];
+                                        changed = true;
+                                        ui.close();
+                                    }
                                 }
-                            }
-                            if now.is_some() && ui.button("Unmark").clicked() {
-                                s.tags.clear();
-                                changed = true;
-                                ui.close();
-                            }
+                                if now.is_some() {
+                                    ui.separator();
+                                    if ui.add(egui::Button::new("Unmark").min_size(egui::vec2(w, 22.0))).clicked() {
+                                        s.tags.clear();
+                                        changed = true;
+                                        ui.close();
+                                    }
+                                }
+                            });
                         })
                         .response
                         .on_hover_text("what lies in this selection: draw it tight round one object; for a dataset to train MaskTerial or another network");
@@ -321,8 +335,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                             ui.label(RichText::new(head).size(11.0).weak());
                         } else {
                             let why = if sc.note.is_empty() { "not stitched".to_string() } else { sc.note.clone() };
-                            let short: String = if why.chars().count() > 60 { why.chars().take(60).collect::<String>() + "..." } else { why.clone() };
-                            ui.add(egui::Label::new(RichText::new(format!("{head} no map: {short}")).size(11.0).color(Color32::from_rgb(240, 150, 90))).truncate())
+                            ui.add(egui::Label::new(RichText::new(format!("{head}, no map")).size(11.0).weak()).truncate())
                                 .on_hover_text(format!("{why}\n\nStitch again (a newer MStitch, other settings) or scan again; a selection of one frame can not be stitched: make it a little bigger"));
                         }
                     }
@@ -377,7 +390,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                             action = Some((k, "show"));
                         }
                         let moving = nudging == Some(s.id);
-                        if ui.add(egui::Button::new("Move map").selected(moving)).on_hover_text("the arrows move this map (1 px, Shift 10 px), not the stage; Enter: done").clicked() {
+                        if ui.add(egui::Button::new("Move").selected(moving)).on_hover_text("move this selection's map over the others: drag it with the left button, or the arrows (1 px, Shift 10 px); Enter: done").clicked() {
                             action = Some((k, "nudge"));
                         }
                         if !busy && s.scans.iter().any(|sc| !sc.frames.is_empty()) && ui.button("Stitch again").on_hover_text("the last scan's frames stitched once more (a newer MStitch, other settings), no scanning").clicked() {
@@ -417,7 +430,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 "nudge" => {
                     app.nudging = if app.nudging == Some(id) { None } else { Some(id) };
                     if app.nudging.is_some() {
-                        app.message = format!("moving the map of {}: arrows (Shift: x10), Enter: done", app.proj.sample().selections[k].name);
+                        app.message = format!("moving the map of {}: drag it, or the arrows (Shift: x10); Enter: done", app.proj.sample().selections[k].name);
                     }
                 }
                 "restitch" => app.restitch(id),
@@ -1275,7 +1288,7 @@ pub fn objective_hint(app: &mut App, ctx: &egui::Context) {
         app.objective_hint = None;
         return;
     }
-    egui::Area::new(egui::Id::unique("objective_hint")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -70.0)).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("objective_hint")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -96.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).fill(Color32::from_rgb(60, 50, 20)).show(ui, |ui| {
             ui.set_max_width(330.0);
             ui.label(RichText::new(text).color(Color32::from_rgb(250, 220, 140)));
@@ -1711,9 +1724,6 @@ pub fn summary_window(app: &mut App, ctx: &egui::Context) {
 }
 
 
-const TEMPLATE_SAMPLE: &str = "## Substrate\n- \n\n## Crosses\n- \n\n## What lies on it\n- flakes: \n- crystals: \n- contacts: \n\n## To remember\n- \n";
-const TEMPLATE_SELECTION: &str = "## In this area\n- \n\n## Count\n- \n";
-const TEMPLATE_PROJECT: &str = "## Goal\n- \n\n## People\n- \n";
 
 /// The notes editor: Markdown, with a toolbar and a live preview; for the project, the sample or one
 /// selection. Everything written goes into the lab journal.
@@ -1721,20 +1731,18 @@ pub fn notes_window(app: &mut App, ctx: &egui::Context) {
     let Some(target) = app.notes else { return };
     use crate::NoteTarget;
     let title = match target {
-        NoteTarget::Project => format!("Notes: project {}", app.proj.name),
-        NoteTarget::Sample => format!("Notes: sample {}", app.proj.sample().name),
-        NoteTarget::Selection(id) => format!("Notes: {}", app.proj.sample().selections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default()),
+        NoteTarget::Project => format!("Project {}", app.proj.name),
+        NoteTarget::Sample => format!("Sample {}", app.proj.sample().name),
+        NoteTarget::Selection(id) => app.proj.sample().selections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(),
     };
     let mut open = true;
     let mut changed = false;
-    let preview = app.notes_preview;
-    let mut new_preview = preview;
     let mut new_target = target;
-    egui::Window::new("Notes").open(&mut open).default_size([760.0, 520.0]).resizable(true).show(ctx, |ui| {
+    // plain text, a small window beside the map; its size (dragged by the edges) and place kept from the last time
+    egui::Window::new("Notes").open(&mut open).default_size([360.0, 260.0]).min_size([220.0, 140.0]).resizable(true).collapsible(true).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            ui.heading(&title);
+            ui.label(RichText::new(&title).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut new_preview, "Preview");
                 ui.selectable_value(&mut new_target, NoteTarget::Project, "Project");
                 ui.selectable_value(&mut new_target, NoteTarget::Sample, "Sample");
             });
@@ -1747,93 +1755,14 @@ pub fn notes_window(app: &mut App, ctx: &egui::Context) {
                 None => return,
             },
         };
-        let edit_id = ui.make_persistent_id(("notes_edit", format!("{target:?}")));
-        // the toolbar: wraps the selection (or inserts at the cursor)
-        let mut insert: Option<(&str, &str)> = None;
-        ui.horizontal(|ui| {
-            for (label, hint, a, b) in [
-                ("H", "heading", "## ", ""),
-                ("B", "bold", "**", "**"),
-                ("I", "italic", "*", "*"),
-                ("List", "list item", "- ", ""),
-                ("To do", "a box to tick", "- [ ] ", ""),
-                ("`", "code, numbers", "`", "`"),
-            ] {
-                let t = match label {
-                    "B" => RichText::new(label).strong(),
-                    "I" => RichText::new(label).italics(),
-                    _ => RichText::new(label),
-                };
-                if ui.add(egui::Button::new(t).min_size(egui::vec2(28.0, 24.0))).on_hover_text(hint).clicked() {
-                    insert = Some((a, b));
-                }
-            }
-            ui.separator();
-            if text.trim().is_empty() && ui.button("Fill in a template").on_hover_text("headings to fill: quicker than a blank page").clicked() {
-                *text = match target {
-                    NoteTarget::Project => TEMPLATE_PROJECT,
-                    NoteTarget::Sample => TEMPLATE_SAMPLE,
-                    NoteTarget::Selection(_) => TEMPLATE_SELECTION,
-                }
-                .to_string();
-                changed = true;
-            }
-            ui.label(RichText::new("Markdown: ## heading, **bold**, *italic*, - list, - [ ] to do").weak().size(11.0));
-        });
-        if let Some((a, b)) = insert {
-            let state = egui::TextEdit::load_state(ctx, edit_id);
-            let range = state.as_ref().and_then(|s| s.cursor.char_range());
-            let chars: Vec<char> = text.chars().collect();
-            let (mut i0, mut i1) = match range {
-                Some(r) => {
-                    let (p, q) = (r.primary.index.0, r.secondary.index.0);
-                    (p.min(q), p.max(q))
-                }
-                None => (chars.len(), chars.len()),
-            };
-            i0 = i0.min(chars.len());
-            i1 = i1.min(chars.len());
-            // line prefixes go at the line's start
-            if b.is_empty() {
-                while i0 > 0 && chars[i0 - 1] != '\n' {
-                    i0 -= 1;
-                }
-                i1 = i1.max(i0);
-            }
-            let before: String = chars[..i0].iter().collect();
-            let mid: String = chars[i0..i1].iter().collect();
-            let after: String = chars[i1..].iter().collect();
-            *text = format!("{before}{a}{mid}{b}{after}");
-            changed = true;
-            if let Some(mut st) = state {
-                let c = i0 + a.chars().count() + mid.chars().count();
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(c))));
-                st.store(ctx, edit_id);
-            }
-        }
-        ui.separator();
+        // a little less than the room there is: text sized to the whole room pushed the window wider every frame
         let avail = ui.available_size();
-        ui.horizontal_top(|ui| {
-            let w = if preview { (avail.x - 16.0) / 2.0 } else { avail.x };
-            ui.vertical(|ui| {
-                ui.set_width(w);
-                egui::ScrollArea::vertical().id_salt("notes_src").max_height(avail.y - 8.0).show(ui, |ui| {
-                    let r = ui.add_sized([w, (avail.y - 12.0).max(200.0)], egui::TextEdit::multiline(text).id(edit_id).font(egui::TextStyle::Monospace).desired_width(w).lock_focus(true));
-                    changed |= r.changed();
-                });
-            });
-            if preview {
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(w);
-                    egui::ScrollArea::vertical().id_salt("notes_view").max_height(avail.y - 8.0).show(ui, |ui| {
-                        markdown(ui, text);
-                    });
-                });
-            }
+        let w = (avail.x - 20.0).max(100.0);
+        egui::ScrollArea::vertical().id_salt("notes_src").max_height(avail.y - 4.0).show(ui, |ui| {
+            let r = ui.add_sized([w, (avail.y - 8.0).max(80.0)], egui::TextEdit::multiline(text).desired_width(w).lock_focus(true).hint_text("notes: into the lab journal"));
+            changed |= r.changed();
         });
     });
-    app.notes_preview = new_preview;
     if new_target != target {
         app.notes = Some(new_target);
     }
@@ -1851,6 +1780,7 @@ pub fn notes_window(app: &mut App, ctx: &egui::Context) {
 }
 
 /// A small Markdown renderer: headings, lists, to-dos, **bold**, *italic*, `code`.
+#[allow(dead_code)]
 pub fn markdown(ui: &mut egui::Ui, text: &str) {
     let body = ui.style().text_styles.get(&egui::TextStyle::Body).map(|f| f.size).unwrap_or(14.0);
     let inline = |ui: &mut egui::Ui, s: &str, size: f32, strong: bool| {
@@ -1989,4 +1919,36 @@ pub fn goto_window(app: &mut App, ctx: &egui::Context) {
     if !open {
         app.goto_open = false;
     }
+}
+
+/// Play / pause and an emergency stop, big, in the map's bottom right corner: easy to hit.
+pub fn run_corner(app: &mut App, ctx: &egui::Context, map: egui::Rect) {
+    use crate::icons::{paint, Icon};
+    let (green, amber, red) = (Color32::from_rgb(90, 210, 120), Color32::from_rgb(250, 190, 60), Color32::from_rgb(235, 90, 80));
+    let big = 52.0;
+    let small = 36.0;
+    let at = map.right_bottom() - egui::vec2(big + small + 30.0, big + 16.0);
+    egui::Area::new(egui::Id::unique("run_corner")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        ui.horizontal_centered(|ui| {
+            // the emergency stop: stage and scan, the queue stays paused
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(small, small), egui::Sense::click());
+            ui.painter().circle_filled(r.center(), small / 2.0, if resp.hovered() { Color32::from_rgb(120, 30, 30) } else { Color32::from_rgb(70, 22, 22) });
+            ui.painter().circle_stroke(r.center(), small / 2.0, egui::Stroke::new(1.5, red));
+            paint(ui, Icon::Stop, r.shrink(10.0), red);
+            if resp.on_hover_text(format!("emergency stop: the stage and the scan ({}); the queue stays, paused", app.keys.text(crate::keys::Act::Stop))).clicked() {
+                app.stop_all();
+            }
+            ui.add_space(8.0);
+            let paused = app.paused;
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(big, big), egui::Sense::click());
+            let col = if paused { green } else { amber };
+            ui.painter().circle_filled(r.center(), big / 2.0, if resp.hovered() { Color32::from_gray(60) } else { Color32::from_gray(38) });
+            ui.painter().circle_stroke(r.center(), big / 2.0, egui::Stroke::new(2.0, col));
+            paint(ui, if paused { Icon::Play } else { Icon::Pause }, r.shrink(14.0), col);
+            let tip = if paused { "go on: the scan from its next frame, then the queue" } else { "pause: the scan stops after the frame it is taking, the queue waits" };
+            if resp.on_hover_text(tip).clicked() {
+                app.set_pause(!paused);
+            }
+        });
+    });
 }

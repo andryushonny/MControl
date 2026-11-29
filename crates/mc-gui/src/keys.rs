@@ -83,8 +83,8 @@ impl Act {
             Act::Lattice => "Tool: Lattice",
             Act::FocusPoints => "Tool: Focus points",
             Act::GoTo => "Go to x, y, z (window)",
-            Act::Cancel => "Cancel (a selection being drawn, Move map)",
-            Act::Done => "Done (Move map)",
+            Act::Cancel => "Cancel (a selection being drawn, Move)",
+            Act::Done => "Done (Move)",
         }
     }
 
