@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.40
+- The lattice belongs to the sample, not to a map: *Move map* moves only that map (the crosses and the lattice stay), and Align brings every map onto the lattice (no "base" map that stays).
+- A scan without a map says why on the selection's card (the whole reason on hover); export names each selection it skips and why (no map yet and the reason, or still loading).
+- The top bar shows only the project folder's name (the whole path on hover): a long path covered *Cut and export DXF*.
+
 ## 0.6.39
 - *Go to* window (button or `G`): type x, y (and z, if ticked) and the stage goes there; *Here* fills in where it stands, Enter in a field goes.
 - Settings scroll when they do not fit the screen; the top bar wraps to a second row on a narrow screen.

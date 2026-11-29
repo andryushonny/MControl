@@ -550,7 +550,8 @@ impl App {
         };
         let mut report = vec![];
         let sels = self.proj.sample().selections.clone();
-        let base_id = self.proj.sample().lattice_sel;
+        // no map is the base: the lattice belongs to the sample, every map comes onto it
+        let base_id: Option<u32> = None;
         // the base: the selection the lattice was marked on; it stays, the others come onto it cross to cross
         let base = base_id.and_then(|id| sels.iter().find(|s| s.id == id)).and_then(|s| self.map_of(s).map(|(p, a)| (s.rect, p.pyr.base().clone(), a, s.objective.clone())));
         for s in &sels {
@@ -1504,18 +1505,8 @@ impl App {
     }
 
     /// Move a selection's map by hand by `d` um on the stage (before Align, to bring it near).
+    /// The lattice stays where it is (it belongs to the sample, not to a map): only the map moves.
     pub fn nudge(&mut self, id: u32, d: P2) {
-        // the base map takes its lattice along: the crosses were marked on it
-        if self.proj.sample().lattice_sel == Some(id) {
-            let smp = self.proj.sample_mut();
-            for c in smp.crosses.iter_mut() {
-                c.at = [c.at[0] + d[0], c.at[1] + d[1]];
-            }
-            for m in smp.auto_marks.iter_mut().chain(smp.auto_for.iter_mut()) {
-                m.0 = [m.0[0] + d[0], m.0[1] + d[1]];
-            }
-            let _ = smp.refit();
-        }
         if let Some(s) = self.proj.selection_mut(id) {
             let t = geom::Affine([1.0, 0.0, d[0], 0.0, 1.0, d[1]]);
             s.fix = Some(match s.fix {
@@ -1618,11 +1609,18 @@ impl App {
         for s in sample.selections.iter().filter(|s| s.visible) {
             match self.map_of(s) {
                 Some((p, a)) => items.push((s.name.clone(), s.color, s.rect, p.pyr.clone(), a, s.opacity)),
-                None => skipped.push(s.name.clone()),
+                None => skipped.push(match s.best_scan() {
+                    // a map, not loaded yet
+                    Some(_) => format!("{} (its map is still loading)", s.name),
+                    None => match s.scans.last() {
+                        Some(sc) => format!("{} (no stitched map: {})", s.name, if sc.note.is_empty() { "not stitched" } else { sc.note.as_str() }),
+                        None => format!("{} (not scanned)", s.name),
+                    },
+                }),
             }
         }
         if !skipped.is_empty() {
-            self.message = format!("not cut (no stitched map loaded): {}", skipped.join(", "));
+            self.message = format!("not cut: {}", skipped.join("; "));
         }
         if items.is_empty() {
             self.message = "nothing to cut: no ticked selection has a stitched map yet".into();

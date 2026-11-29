@@ -144,7 +144,13 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 }
-                ui.label(RichText::new(app.proj.folder.display().to_string()).weak());
+                // only the project folder's name (the whole path on hover): a long path covered the buttons
+                let full = app.proj.folder.display().to_string();
+                let mut name = app.proj.folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| full.clone());
+                if name.chars().count() > 24 {
+                    name = name.chars().take(23).collect::<String>() + "...";
+                }
+                ui.label(RichText::new(name).weak()).on_hover_text(full);
             });
         });
     });
@@ -308,9 +314,17 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     if let Some(first) = s.comment.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()) {
                         ui.label(RichText::new(first).size(11.5).italics().color(Color32::from_rgb(210, 205, 160)));
                     }
-                    let scans: Vec<String> = s.scans.iter().map(|sc| format!("{} {} ({} frames){}", sc.mode.name(), sc.when, sc.n_frames, if sc.map.is_some() { "" } else { " no map" })).collect();
-                    for t in scans.iter().rev().take(3) {
-                        ui.label(RichText::new(t).size(11.0).weak());
+                    // the last scans; one without a map says why (the whole reason on hover)
+                    for sc in s.scans.iter().rev().take(3) {
+                        let head = format!("{} {} ({} frames)", sc.mode.name(), sc.when, sc.n_frames);
+                        if sc.map.is_some() {
+                            ui.label(RichText::new(head).size(11.0).weak());
+                        } else {
+                            let why = if sc.note.is_empty() { "not stitched".to_string() } else { sc.note.clone() };
+                            let short: String = if why.chars().count() > 60 { why.chars().take(60).collect::<String>() + "..." } else { why.clone() };
+                            ui.add(egui::Label::new(RichText::new(format!("{head} no map: {short}")).size(11.0).color(Color32::from_rgb(240, 150, 90))).truncate())
+                                .on_hover_text(format!("{why}\n\nStitch again (a newer MStitch, other settings) or scan again; a selection of one frame can not be stitched: make it a little bigger"));
+                        }
                     }
                     if let Some(f) = s.fix {
                         let c = s.rect.center();
