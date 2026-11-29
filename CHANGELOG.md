@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.43
+- The Focus pts tool is called Points.
+
 ## 0.6.42
 - Play / pause, big, in the map's bottom right corner, with an emergency stop beside it; Stop gone from the top bar (Space still stops).
 - Move (was Move map): drag the selection's map with the left button to lay it over the others; the arrows move it one pixel as seen (a screen pixel when zoomed out: a map pixel was too small to see), Shift ten.

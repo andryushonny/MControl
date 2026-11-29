@@ -81,7 +81,7 @@ impl Act {
             Act::Explore => "Tool: Explore",
             Act::Select => "Tool: Select",
             Act::Lattice => "Tool: Lattice",
-            Act::FocusPoints => "Tool: Focus points",
+            Act::FocusPoints => "Tool: Points (focus heights)",
             Act::GoTo => "Go to x, y, z (window)",
             Act::Cancel => "Cancel (a selection being drawn, Move)",
             Act::Done => "Done (Move)",

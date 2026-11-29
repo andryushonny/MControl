@@ -1446,7 +1446,7 @@ impl App {
     /// A focus point here: the stage's x, y, z for the objective on.
     pub fn mark_focus(&mut self) {
         let Some(p) = self.link.stage_pos() else {
-            self.message = "focus points: not connected".into();
+            self.message = "points: not connected".into();
             return;
         };
         let ob = self.proj.optics().objective.clone();
@@ -1772,7 +1772,7 @@ impl eframe::App for App {
             Tool::Explore => "Explore",
             Tool::Select => "Select",
             Tool::Lattice => "Lattice",
-            Tool::Focus => "Focus points",
+            Tool::Focus => "Points",
             _ => "other tool",
         };
         let folder = self.proj.folder.clone();

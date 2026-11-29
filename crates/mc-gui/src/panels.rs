@@ -11,7 +11,7 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
 
             use crate::keys::Act;
-            for (t, name, act) in [(Tool::Explore, "Explore", Act::Explore), (Tool::Select, "Select", Act::Select), (Tool::Lattice, "Lattice", Act::Lattice), (Tool::Focus, "Focus pts", Act::FocusPoints)] {
+            for (t, name, act) in [(Tool::Explore, "Explore", Act::Explore), (Tool::Select, "Select", Act::Select), (Tool::Lattice, "Lattice", Act::Lattice), (Tool::Focus, "Points", Act::FocusPoints)] {
                 let k = app.keys.text(act);
                 let label = if k.is_empty() { name.to_string() } else { format!("{name} ({k})") };
                 if ui.selectable_label(app.tool == t, label).clicked() {

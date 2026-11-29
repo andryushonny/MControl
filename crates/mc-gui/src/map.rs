@@ -364,7 +364,7 @@ fn focus_marks(app: &App, painter: &egui::Painter, view: &View, hover: Option<[f
     let Some(marks) = app.proj.sample().focus_marks.get(ob).filter(|m| !m.is_empty()) else {
         if app.tool == Tool::Focus {
             if let Some(h) = hover {
-                painter.text(view.to_screen(h) + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, format!("no focus points for {ob} yet: focus here, Enter marks it"), FontId::proportional(12.0), Color32::from_rgb(120, 220, 255));
+                painter.text(view.to_screen(h) + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, format!("no points for {ob} yet: focus here, Enter marks it"), FontId::proportional(12.0), Color32::from_rgb(120, 220, 255));
             }
         }
         return;
