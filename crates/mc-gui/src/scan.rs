@@ -377,7 +377,11 @@ fn stitch(s: &Settings, mode: Mode, frames: &Path, map: &Path, job: &Mutex<Job>)
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     job.lock().unwrap().log.extend(text.lines().map(String::from));
     if !out.status.success() {
-        return Err(format!("MStitch failed: {}", text.lines().last().unwrap_or("")));
+        // the error and where it came from (a Python traceback's last lines)
+        let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let last = tail.last().copied().unwrap_or("");
+        let at = tail.iter().rev().find(|l| l.trim_start().starts_with("File ")).map(|l| l.trim()).unwrap_or("");
+        return Err(if at.is_empty() { format!("MStitch failed: {last}") } else { format!("MStitch failed: {last} ({at})") });
     }
     job.lock().unwrap().warning = check(map);
     Ok(())

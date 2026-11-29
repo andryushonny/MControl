@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.41
+- Export: the drawing's classes now in the same order as the hand-fixed drawing that showed its pictures (the raster classes first, none from the template in between), so AutoCAD / TrueView show the pictures on opening.
+- "MStitch failed" says where in MStitch it failed (the traceback's last place), not only the error.
+- Needs MStitch 0.6.6 (installed by itself on the next start): with crosses marked, every stitch failed at the very end with "TypeError: unsupported format string passed to numpy.ndarray".
+
 ## 0.6.40
 - The lattice belongs to the sample, not to a map: *Move map* moves only that map (the crosses and the lattice stay), and Align brings every map onto the lattice (no "base" map that stays).
 - A scan without a map says why on the selection's card (the whole reason on hover); export names each selection it skips and why (no map yet and the reason, or still loading).
