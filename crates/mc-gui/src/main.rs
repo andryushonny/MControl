@@ -586,7 +586,9 @@ impl App {
             if let Some((aid, ov)) = best {
                 let other = sels.iter().find(|x| x.id == aid).unwrap();
                 let (Some((pa_pic, pa)), Some((pb_pic, _))) = (self.map_of(other), self.map_of(s)) else { continue };
-                match align::overlap_shift(&pa_pic.pyr, &pa, &pb_pic.pyr, &pb, &ov, 20.0) {
+                // as far as a quarter of the overlap (at least 30 um, at most 150): a map placed by the stage alone can be well off
+                let search = (0.25 * ov.size()[0].min(ov.size()[1])).clamp(30.0, 150.0);
+                match align::overlap_shift(&pa_pic.pyr, &pa, &pb_pic.pyr, &pb, &ov, search) {
                     Some((t, ncc)) => {
                         report.push(format!("{} onto {} by the overlap: moved {:.2} um (match {:.2})", s.name, other.name, geom::len(t), ncc));
                         if let Some(x) = self.proj.selection_mut(s.id) {

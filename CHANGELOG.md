@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.46
+- Maps over each other: the overlap match looks much further (a quarter of the overlap, 30 to 150 um) — a map placed by the stage alone was often farther off than the 20 um looked at, and stayed doubled.
+- Play / pause and the emergency stop the same size, above the scale bar (no longer over its number).
+
 ## 0.6.45
 - Every map shown, whatever objective took it.
 - "..." on a selection: its scans listed in the middle of the screen, pick the map shown and exported (or "Best, by itself").

@@ -1904,16 +1904,17 @@ pub fn goto_window(app: &mut App, ctx: &egui::Context) {
 pub fn run_corner(app: &mut App, ctx: &egui::Context, map: egui::Rect) {
     use crate::icons::{paint, Icon};
     let (green, amber, red) = (Color32::from_rgb(90, 210, 120), Color32::from_rgb(250, 190, 60), Color32::from_rgb(235, 90, 80));
-    let big = 52.0;
-    let small = 36.0;
-    let at = map.right_bottom() - egui::vec2(big + small + 30.0, big + 16.0);
+    // both the same size, above the scale bar in the corner
+    let big = 48.0;
+    let small = big;
+    let at = map.right_bottom() - egui::vec2(big + small + 30.0, big + 48.0);
     egui::Area::new(egui::Id::unique("run_corner")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
         ui.horizontal_centered(|ui| {
             // the emergency stop: stage and scan, the queue stays paused
             let (r, resp) = ui.allocate_exact_size(egui::vec2(small, small), egui::Sense::click());
             ui.painter().circle_filled(r.center(), small / 2.0, if resp.hovered() { Color32::from_rgb(120, 30, 30) } else { Color32::from_rgb(70, 22, 22) });
             ui.painter().circle_stroke(r.center(), small / 2.0, egui::Stroke::new(1.5, red));
-            paint(ui, Icon::Stop, r.shrink(10.0), red);
+            paint(ui, Icon::Stop, r.shrink(14.0), red);
             if resp.on_hover_text(format!("emergency stop: the stage and the scan ({}); the queue stays, paused", app.keys.text(crate::keys::Act::Stop))).clicked() {
                 app.stop_all();
             }

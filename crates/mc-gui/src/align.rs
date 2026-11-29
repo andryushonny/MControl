@@ -253,7 +253,7 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
     };
     const N: usize = 140;
     let mut t: P2 = [0.0, 0.0];
-    let mut step = (search_um / 10.0).max(sz[0].max(sz[1]) / N as f64).max(fine);
+    let mut step = (search_um / 12.0).max(sz[0].max(sz[1]) / N as f64).max(fine);
     let mut m: i64 = (search_um / step).ceil() as i64;
     let mut best_ncc;
     loop {
@@ -324,4 +324,41 @@ pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::pictur
         m = 6;
     }
     (geom::len(t) <= search_um * 1.5).then_some((t, best_ncc))
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::*;
+    use crate::picture::Pyramid;
+    #[test]
+    fn finds_shift() {
+        // a smooth random texture, 0.5 um per px; b is the same place shifted by (7.3, -4.6) um
+        let (w, h) = (900usize, 700usize);
+        let f = |x: f64, y: f64| -> u8 {
+            let v = (x * 0.05).sin() * (y * 0.043).cos() + (x * 0.017 + y * 0.029).sin() + ((x * 0.11).sin() * (y * 0.09).sin()) * 0.5;
+            (128.0 + 50.0 * v) as u8
+        };
+        let mk = |dx: f64, dy: f64| {
+            let mut r = crate::pixels::Rgb::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let g = f(x as f64 + dx, y as f64 + dy).max(1);
+                    let k = (y * w + x) * 3;
+                    r.px[k] = g;
+                    r.px[k + 1] = g;
+                    r.px[k + 2] = g;
+                }
+            }
+            Pyramid::new(r)
+        };
+        let a = mk(0.0, 0.0);
+        let b = mk(0.0, 0.0);
+        let pa = Affine([0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
+        // b placed wrongly: its content shows (7.3, -4.6) um off where it is
+        let pb = Affine([0.5, 0.0, -7.3, 0.0, 0.5, 4.6]);
+        let ov = Rect { x0: 20.0, y0: 20.0, x1: 400.0, y1: 320.0 };
+        let (t, ncc) = overlap_shift(&a, &pa, &b, &pb, &ov, 40.0).expect("found");
+        println!("{t:?} {ncc}");
+        assert!((t[0] - 7.3).abs() < 0.15 && (t[1] + 4.6).abs() < 0.15, "{t:?}");
+    }
 }
