@@ -97,11 +97,10 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 
 | Button | What |
 |---|---|
-| Explore `E` / Select `S` / Lattice `L` | the tool for clicks on the map |
+| Explore `E` / Select `S` / Lattice `L` / Focus pts `P` | the tool for clicks on the map (Focus points: below) |
 | Snap | one frame into the preview |
-| Raman | a Raman spectrum where the red ring (the laser spot) is, with a frame of the place; right click: the Raman window (below) |
 | Stop `Space` | stops the stage and the scan, pauses the queue |
-| Light, Laser | on / off; Settings → Laser *Lock* locks the laser (and Raman) in this program |
+| Light | on / off (level in Settings) |
 | Focus | autofocus here |
 | Summary | how well each stitch went (below) |
 | Keys | every action and its key; change any of them |
@@ -132,23 +131,14 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Export transparency | 70 % | the selections' layers in the DXF (AutoCAD's layer transparency) |
 | MStitch | installed by itself | *Install / update*; *MStitch command* only to use a Python of your own |
 
-## Raman spectra
+## Focus points
 
-The ATR8300's own spectrometer, driven the way the Optosky software drives it (same commands, same Raman-shift calibration, so the numbers match its program). *Raman* in the top bar takes one spectrum where the **red ring** on the map is: the laser spot.
+For a sample that is not flat or lies tilted: set focus by hand at a few places, and every scan frame starts at the z they give there.
 
-1. **Find the spot once per objective**: Raman window → *Find spot* (on bare substrate, in focus): lamp off, laser at 1–2 mW, one frame; the brightest blob is the spot, its offset from the frame centre is kept. You can also type it.
-2. **Bring the flake into the ring** (the Al crosses next to it do not matter: only what is in the ring counts) and press *Raman* (or its key, set in *Keys*).
-3. What happens: a frame of the place (as it is lit), then the lamp off, a **dark** spectrum (laser off), the laser on at the set power, *integration × average*, the laser off, the lamp back. The difference is the spectrum.
-4. It is kept in the project, `raman/<sample>/R001_<time>/`: `frame.png`, `spectrum.csv` (pixel, Raman shift 1/cm, raw, dark, dark subtracted: the Optosky software's columns), `spectrum.json` (where, when, settings, calibration, where the spot is in the frame). On the map each spectrum is a magenta dot with its name; the Raman window lists them, draws the one picked (the silicon line at 520 1/cm marked), *Go there*, a note into the lab journal.
-
-**Power.** BiSbTeSe and other thin dark flakes absorb strongly and burn: start at 1–5 mW, a short integration, and check that a second spectrum on the same place matches the first. The laser can be locked in this program (Settings → Laser *Lock*, or *Laser locked* in the Raman window), so a stray click or key burns nothing; on the server it is blocked by `--no-laser`. If the controller does not report its laser limit, `--laser-max` (100 mW by default) is the limit.
-
-| Setting (Raman window) | Default | What |
-|---|---|---|
-| Laser | 5 mW | on the sample |
-| Integration × average | 1000 ms × 1 | one spectrum: integration × average (× 2 with the dark), at most 100 s |
-| Dark first | on | a spectrum with the laser off, subtracted |
-| Laser spot | 0, 0 µm | from the frame centre; *Find spot* measures it |
+1. **Focus pts** (`P`): the tool. Go to a corner (double click on the map, arrows), focus by hand (`.` `,`, or Focus), press **Enter**: a focus point at the stage's x, y, z, for the **objective on now** (each objective has its own; each sample too).
+2. Do the same at the other corners, and anywhere in between where the surface bends.
+3. On the map the points are blue diamonds with their z; under the cursor, the z they give there. A click on a point removes it; a new point within 5 µm of an old one replaces it.
+4. z at any place: the **4 nearest points, weighted by 1 / distance** (a point under 1 µm away gives its own z). Scans start every frame there; with Autofocus on it refines from that z (its window goes with the points). A selection's *Go* goes to that z too.
 
 ## The queue, notes and the lab journal
 
@@ -159,8 +149,7 @@ The ATR8300's own spectrometer, driven the way the Optosky software drives it (s
 **Lab journal**: with every export, `journal/journal.pdf` and `journal.md` next to the drawing (Settings → *Lab journal*, on by default; switch it off if you do not want it). Written by itself from what was done, in historical order:
 1. the sample: crosses, lattice, objectives and their calibration, your notes;
 2. every scan in the order it was made: selection, objective, size, frames and time, stitching time, quality numbers, the stitched map, the objects found on the map with their size and the square of the drawing they lie in (so you can find "the 120 µm flake" again), your notes on that selection; and between them the lattice, alignment and exports;
-3. the Raman spectra: where (square of the drawing, stage), settings, the strongest line, each spectrum drawn, your notes;
-4. summary charts: object sizes, a timeline of scans and stitching, where the time went.
+3. summary charts: object sizes, a timeline of scans and stitching, where the time went.
 
 Markdown is the source (plain text, opens anywhere, easy to edit or paste into a lab notebook); the PDF is set from it with the figures. The history comes from `activity.jsonl` in the project folder: one line per action (selection drawn, scan queued / started / done with its times, crosses signed, align, export, calibrations, pauses, notes) and the time spent in each tool, for statistics on how to make the work faster.
 
@@ -186,7 +175,7 @@ The result on a real chip (Optical 30 × 30, 200 µm, 56 squares; each cross's p
 
 ![The export: photos over the lithography drawing, and one cross close up](docs/img/export.png)
 
-`Cut and export DXF` writes `export/<sample>_<time>/drawing.dxf` (AutoCAD 2010, µm, the drawing's own coordinates), `squares/<selection>/X_Y.png` next to it, and the same folder as a `.zip`.
+`Cut and export DXF` writes `export/<sample>_<time>/drawing.dxf` (AutoCAD 2010, µm, the drawing's own coordinates), the pictures `<selection>_X_Y.png` **next to it, in the same folder** (the drawing refers to them as `.\<selection>_X_Y.png`, as AutoCAD writes it, so a DWG saved from it in that folder finds them too), and the same folder as a `.zip`.
 
 | Layer | What |
 |---|---|
@@ -292,7 +281,6 @@ Viewer().watch()          # prints every operator action, like the server log
 | `m.laser.mw`, `m.laser.off()` | blocked when the server runs with `--no-laser` |
 | `m.cooler` | `on(bool)`, `temperature` |
 | `m.snap(...)` | `x/y/z` absolute or `dx/dy/dz` relative, `settle_ms`; returns a `Frame` |
-| `m.spectrum(laser_mw, integration_ms=1000, average=1, dark=True)` | Raman spectrum here: `counts`, `dark`, `shift` (1/cm per pixel), `calibration`, `pos_um` |
 | `m.live(seconds=, count=, fps=)` | live frames while you loop: `for f in m.live(seconds=5): ...` |
 | `m.latest()`, `m.fetch(seq)` | the newest frame; a re-fetch from the server ring |
 | `m.goto(x, y, z)`, `m.move(dx, dy, dz)`, `m.sleep(s)`, `m.snap()` | the everyday commands, one per line, each in its turn |

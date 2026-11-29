@@ -1,7 +1,6 @@
 //! The keyboard: every action and the key that does it, editable in the Keys window and kept between runs.
 //! A binding is a key with Shift and / or Ctrl, or none. For moves, Shift and Ctrl held with an unmodified
-//! binding change the step (as before); for the other actions the modifiers must match exactly, so that e.g.
-//! Shift+F3 (laser on) and F3 (laser off) are told apart.
+//! binding change the step (as before); for the other actions the modifiers must match exactly.
 
 use eframe::egui::{self, Key};
 use std::collections::HashMap;
@@ -18,23 +17,21 @@ pub enum Act {
     ZDown2,
     Stop,
     Light,
-    LaserOn,
-    LaserOff,
     Focus,
     Snap,
-    Raman,
     Follow,
     Fit,
     Explore,
     Select,
     Lattice,
+    FocusPoints,
     Cancel,
     Done,
 }
 
-pub const ALL: [Act; 22] = [
-    Act::Left, Act::Right, Act::Up, Act::Down, Act::ZUp, Act::ZDown, Act::ZUp2, Act::ZDown2, Act::Stop, Act::Light, Act::LaserOn,
-    Act::LaserOff, Act::Focus, Act::Snap, Act::Raman, Act::Follow, Act::Fit, Act::Explore, Act::Select, Act::Lattice, Act::Cancel, Act::Done,
+pub const ALL: [Act; 20] = [
+    Act::Left, Act::Right, Act::Up, Act::Down, Act::ZUp, Act::ZDown, Act::ZUp2, Act::ZDown2, Act::Stop, Act::Light,
+    Act::Focus, Act::Snap, Act::Follow, Act::Fit, Act::Explore, Act::Select, Act::Lattice, Act::FocusPoints, Act::Cancel, Act::Done,
 ];
 
 impl Act {
@@ -50,16 +47,14 @@ impl Act {
             Act::ZDown2 => "z_down_2",
             Act::Stop => "stop",
             Act::Light => "light",
-            Act::LaserOn => "laser_on",
-            Act::LaserOff => "laser_off",
             Act::Focus => "focus",
             Act::Snap => "snap",
-            Act::Raman => "raman",
             Act::Follow => "follow",
             Act::Fit => "fit",
             Act::Explore => "explore",
             Act::Select => "select",
             Act::Lattice => "lattice",
+            Act::FocusPoints => "focus_points",
             Act::Cancel => "cancel",
             Act::Done => "done",
         }
@@ -75,18 +70,16 @@ impl Act {
             Act::ZDown => "Z down one step (Shift: five)",
             Act::ZUp2 => "Z up, second key",
             Act::ZDown2 => "Z down, second key",
-            Act::Stop => "Stop (stage, scan, laser off)",
+            Act::Stop => "Stop (stage and scan)",
             Act::Light => "Light on / off",
-            Act::LaserOn => "Laser on",
-            Act::LaserOff => "Laser off",
             Act::Focus => "Find focus here",
             Act::Snap => "Snap a frame",
-            Act::Raman => "Raman spectrum here (with a frame)",
             Act::Follow => "Follow the stage",
             Act::Fit => "Show the whole sample",
             Act::Explore => "Tool: Explore",
             Act::Select => "Tool: Select",
             Act::Lattice => "Tool: Lattice",
+            Act::FocusPoints => "Tool: Focus points",
             Act::Cancel => "Cancel (a selection being drawn, Move map)",
             Act::Done => "Done (Move map)",
         }
@@ -110,16 +103,14 @@ impl Act {
             Act::ZDown2 => k(Key::PageDown),
             Act::Stop => k(Key::Space),
             Act::Light => k(Key::F2),
-            Act::LaserOn => Some(Bind { key: Key::F3, shift: true, ctrl: false }),
-            Act::LaserOff => k(Key::F3),
             Act::Focus => None,
             Act::Snap => None,
-            Act::Raman => None,
             Act::Follow => k(Key::F),
             Act::Fit => k(Key::Home),
             Act::Explore => k(Key::E),
             Act::Select => k(Key::S),
             Act::Lattice => k(Key::L),
+            Act::FocusPoints => k(Key::P),
             Act::Cancel => k(Key::Escape),
             Act::Done => k(Key::Enter),
         }
@@ -164,7 +155,7 @@ impl Keys {
         Keys { map: ALL.iter().map(|a| (*a, a.default_bind())).collect() }
     }
 
-    /// From what was saved: {"laser_on": "Shift+F3", "snap": "", ...}; missing actions keep their defaults.
+    /// From what was saved: {"light": "F2", "snap": "", ...}; missing actions keep their defaults.
     pub fn load(s: Option<String>) -> Keys {
         let mut k = Keys::defaults();
         if let Some(m) = s.and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok()) {
@@ -235,7 +226,7 @@ mod tests {
         let k2 = Keys::load(Some(k.save()));
         assert_eq!(k2.text(Act::Snap), "Ctrl+N");
         assert_eq!(k2.text(Act::Follow), "");
-        assert_eq!(k2.text(Act::LaserOn), "Shift+F3");
+        assert_eq!(k2.text(Act::Light), "F2");
         assert!(k2.clashes().is_empty());
     }
 }

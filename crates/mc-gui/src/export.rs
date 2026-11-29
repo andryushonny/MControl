@@ -127,7 +127,13 @@ pub fn cells_in(l: &Lattice, r: &Rect) -> Vec<[i32; 2]> {
 }
 
 /// Cut the squares of one source into `dir` (one PNG per square). `um_per_px`: picture resolution.
+#[allow(dead_code)] // tests, scan.rs tests
 pub fn cut(src: &Source, l: &Lattice, o: Orient, um_per_px: f64, dir: &Path, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<Square>, String> {
+    cut_named(src, l, o, um_per_px, dir, "", progress)
+}
+
+/// As `cut`, the files named `<prefix><X>_<Y>.png` (all selections side by side in one folder).
+pub fn cut_named(src: &Source, l: &Lattice, o: Orient, um_per_px: f64, dir: &Path, prefix: &str, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<Square>, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let (ph, pv) = o.pitch(l);
     let (nx, ny) = ((ph / um_per_px).round().max(1.0) as usize, (pv / um_per_px).round().max(1.0) as usize);
@@ -243,7 +249,7 @@ pub fn cut(src: &Source, l: &Lattice, o: Orient, um_per_px: f64, dir: &Path, pro
             continue;
         }
         let name = o.top_left(*cell);
-        let file = dir.join(format!("{}_{}.png", name[0], name[1]));
+        let file = dir.join(format!("{prefix}{}_{}.png", name[0], name[1]));
         pixels::write_png_rgba(&file, bx, by, &rgba)?;
         out.push(Square { cell: *cell, file, px: [nx, ny], pad });
     }
@@ -315,7 +321,8 @@ pub fn write_dxf(path: &Path, l: &Lattice, o: Orient, layers: &[(String, [u8; 3]
     for (k, (name, _, rect, squares)) in layers.iter().enumerate().rev() {
         let lay = sel_layer(k, name);
         for sq in squares {
-            // relative to the drawing, as AutoCAD writes it (.\squares\...): the folder can go anywhere, zipped or not
+            // relative to the drawing, as AutoCAD writes it (.\name.png, the pictures next to the drawing): the folder
+            // can go anywhere, zipped or not, and a DWG saved from it in the same folder finds them
             let rel = format!(".\\{}", sq.file.strip_prefix(base).unwrap_or(&sq.file).to_string_lossy().replace('/', "\\"));
             // the square's lower left corner in the drawing; one picture pixel is pitch / pixels
             let (i, j) = (sq.cell[0] as f64, sq.cell[1] as f64);

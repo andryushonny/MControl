@@ -116,6 +116,9 @@ pub struct Sample {
     pub selections: Vec<Selection>,
     #[serde(default)]
     pub crosses: Vec<Cross>,
+    /// focus points set by hand, per objective (x, y, z um): scans start each frame at the z they give there
+    #[serde(default)]
+    pub focus_marks: std::collections::BTreeMap<String, Vec<[f64; 3]>>,
     #[serde(default)]
     pub lattice: Option<Lattice>,
     /// the selection the lattice was marked on (its map is the base: the lattice moves with it, the other maps
@@ -141,9 +144,6 @@ pub struct Sample {
     /// sample), found by comparing the map with the drawing (its numbers are not symmetric); None: not known
     #[serde(default)]
     pub hand: Option<f64>,
-    /// Raman spectra taken on this sample
-    #[serde(default)]
-    pub spectra: Vec<crate::raman::Spectrum>,
 }
 
 impl Sample {
@@ -183,7 +183,7 @@ impl Sample {
     }
 
     pub fn new(name: &str) -> Sample {
-        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), spectra: vec![] }
+        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), focus_marks: Default::default() }
     }
 
     /// The box around all selections.
@@ -320,9 +320,6 @@ pub struct Project {
     /// the marks selections can carry (Settings -> Tags)
     #[serde(default = "default_tags")]
     pub tags: Vec<Tag>,
-    /// how Raman spectra are taken (Raman window)
-    #[serde(default)]
-    pub raman: crate::raman::Settings,
     /// notes on the project (Markdown), into the lab journal
     #[serde(default)]
     pub comment: String,
@@ -372,7 +369,6 @@ impl Project {
             wb: no_balance(),
             light_level: light_on(),
             laser_mw: 0,
-            raman: Default::default(),
             tags: default_tags(),
             comment: String::new(),
             queue: vec![],

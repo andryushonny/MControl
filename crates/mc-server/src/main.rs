@@ -11,7 +11,6 @@ mod frames;
 mod guard;
 mod mindvision;
 mod net;
-mod spectro;
 mod stage;
 mod web;
 
@@ -48,7 +47,7 @@ NETWORK (local network only unless told otherwise)
 OTHER
   --sdk DIR         folder of MVCAMSDK_X64.dll (default: the MindVision install folder)
   --no-camera       stage only
-  --no-laser        never switch the laser on (it is allowed by default; the operator program can also lock it)
+  --no-laser        never switch the laser on (allowed by default; the operator program has no laser button)
   --laser-max N     laser limit in mW when the controller does not report one (default 100)
   --speed UM_S      real stage speed, um/s (default 3000)
   --ring N          frames kept for re-fetch (default 20)

@@ -283,15 +283,6 @@ class Microscope(_Client):
         r = self.link.call("snap", idempotent=not rel, **a)
         return s.frame(r["seq"], timeout=(timeout_ms or 5000) / 1000 + 5)
 
-    def spectrum(self, laser_mw, integration_ms=1000, average=1, dark=True):
-        """Raman spectrum where the laser spot is: the lamp off, the dark first
-        (laser off) if asked, then the laser on, `average` exposures of `integration_ms`, the laser off and the
-        lamp back. Returns a dict: counts, dark (or None), shift (Raman shift 1/cm per pixel, as the Optosky
-        software computes it, or None without a calibration), calibration, pos_um and the settings."""
-        secs = integration_ms / 1000 * average * (2 if dark else 1)
-        return self.link.call("spectrum", timeout=secs + 30, laser_mw=int(laser_mw), integration_ms=int(integration_ms),
-                              average=int(average), dark=bool(dark))
-
     @property
     def lease_key(self):
         """Give this to an Assistant on another PC (on this PC it joins without it)."""

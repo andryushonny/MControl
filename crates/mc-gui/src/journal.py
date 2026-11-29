@@ -1,4 +1,4 @@
-"""MControl lab journal: what was done on a sample, in order, with the maps, the Raman spectra and the numbers.
+"""MControl lab journal: what was done on a sample, in order, with the maps and the numbers.
 
     python journal.py PROJECT_FOLDER OUT_FOLDER [SAMPLE_INDEX]
 
@@ -345,41 +345,6 @@ for kind, t, x in story:
             [f"{o['w']:.0f} x {o['h']:.0f}", o["sq"], f"{o['x']:.0f}, {o['y']:.0f}", "yes" if o["whole"] else "cut"] for o in big]
         blocks.append(("p", f"{len(ob)} objects on this map; the largest:"))
         blocks.append(("table", rowsx))
-
-# --- Raman spectra of the sample (counts over the dark against the Raman shift)
-spectra = smp.get("spectra", [])
-if spectra:
-    blocks.append(("h2", "Raman spectra"))
-    rowsr = [["name", "when", "square (X, Y)", "x, y (stage um)", "laser, integration", "strongest line"]]
-    for sp in spectra:
-        pk = sp.get("peak")
-        rowsr.append([sp["name"], sp.get("when", ""), square(*sp["at_um"]), f"{sp['at_um'][0]:.1f}, {sp['at_um'][1]:.1f}",
-                      f"{sp.get('laser_mw')} mW, {sp.get('integration_ms')} ms x {sp.get('average')}",
-                      f"{pk[0]:.1f} ({pk[1]:.0f})" if pk else ""])
-    blocks.append(("table", rowsr))
-    for sp in spectra[:40]:
-        rr = rows(os.path.join(PROJ, sp["dir"], "spectrum.csv"))
-        if not rr:
-            continue
-        try:
-            x = [float(r["raman_shift_cm-1"]) if r["raman_shift_cm-1"] else float(r["pixel"]) for r in rr]
-            y = [float(r["dark_subtracted"]) for r in rr]
-        except Exception:
-            continue
-        fig, ax = plt.subplots(figsize=(6.2, 2.0))
-        ax.plot(x, y, color=GREEN, lw=0.8)
-        if min(x) < 520 < max(x):
-            ax.axvline(520, color=GREY, lw=0.6, ls="--")
-        ax.set_xlabel("Raman shift, 1/cm" if rr[0]["raman_shift_cm-1"] else "pixel")
-        ax.set_ylabel("counts")
-        fig.tight_layout()
-        p = os.path.join(FIG, f"raman_{sp['id']}.png")
-        fig.savefig(p, dpi=150)
-        plt.close(fig)
-        cap = f"{sp['name']}: {sp.get('objective', '')}, {sp.get('laser_mw')} mW"
-        if sp.get("comment", "").strip():
-            cap += f" - {sp['comment'].strip()}"
-        blocks.append(("img", (p, cap)))
 
 if figs:
     blocks.append(("h2", "Summary"))

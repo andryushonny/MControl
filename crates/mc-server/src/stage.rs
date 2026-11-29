@@ -66,7 +66,6 @@ pub struct Shared {
     pub light: u32,
     pub laser: u32,
     pub laser_max: u32,
-    pub calib: Option<crate::spectro::Calibration>,
     pub motors: bool,
     pub cooling: bool,
     pub ident: Value,
@@ -157,7 +156,6 @@ impl Stage {
             light: 0,
             laser: 0,
             laser_max: 0,
-            calib: None,
             motors: false,
             cooling: false,
             ident: Value::Null,
@@ -247,11 +245,7 @@ impl Worker {
         let sn = sn.ok_or_else(|| McError::new("E301", "the controller does not answer: close the Optosky software, replug the controller USB"))?;
         let pn = self.ctl.cmd(C::GET_PN, &[], 5000)?;
         let ml = self.ctl.cmd(C::GET_MAX_LASER, &[], 5000)?;
-        let calib = self.ctl.cmd(C::GET_CALIB, &[9], 5000).ok().and_then(|d| crate::spectro::Calibration::parse(&d));
-        match &calib {
-            Some(c) => info!("RAMAN", "Spectrometer calibration: {} peaks of {} at pixels {:?}", c.pixels.len(), c.reference, c.pixels),
-            None => warn!("RAMAN", "No wavenumber calibration from the controller: spectra come in pixels only"),
-        }
+        let _ = self.ctl.cmd(C::GET_CALIB, &[9], 5000);
         let ty = self.ctl.cmd(C::GET_TYPE, &[], 5000)?;
         // FF first: no value stored (the Optosky software then uses its own setting): our --laser-max
         let reported = if ml.len() >= 2 && ml[0] != 0xFF { u16::from_be_bytes([ml[ml.len() - 2], ml[ml.len() - 1]]) as u32 } else { 0 };
@@ -268,7 +262,6 @@ impl Worker {
         let mut sh = self.shared.lock().unwrap();
         sh.ident = ident;
         sh.laser_max = laser_max;
-        sh.calib = calib;
         sh.cooling = cooled;
         Ok(())
     }
@@ -289,6 +282,10 @@ impl Worker {
             }
         }
         let name = self.ctl.name.clone();
+        if name != "sim" {
+            // close the old handle before opening again (Windows: one program per port)
+            self.ctl = Controller::closed(&name);
+        }
         let reopened = Controller::open(&name).and_then(|c| {
             self.ctl = c;
             self.handshake()
@@ -311,6 +308,32 @@ impl Worker {
             }
             Err(e) => crate::debug!("STAGE", "Controller {name} still away: {e}"),
         }
+    }
+
+    /// Motors on before the first move, as the Optosky software. Switching them on can make the controller's USB
+    /// port hiccup on Windows (a serial error, then it works): then the port is opened again and it is asked once more.
+    fn motors_on_first(&mut self) -> McResult<()> {
+        if let Err(e) = self.ctl.cmd(C::TURN_MOTOR, &[1], 1000) {
+            warn!("STAGE", "Motors on: {e}; opening the port again and asking once more");
+            std::thread::sleep(Duration::from_millis(600));
+            let name = self.ctl.name.clone();
+            if name != "sim" && (e.code == "E307" || e.code == "E301" || e.code == "E302") {
+                // the old handle closed first (Windows lets one program open a port at a time)
+                self.ctl = Controller::closed(&name);
+                std::thread::sleep(Duration::from_millis(300));
+                match Controller::open(&name) {
+                    Ok(c) => self.ctl = c,
+                    Err(e2) => {
+                        self.shared.lock().unwrap().link_ok = false; // keepalive goes on reopening it
+                        return Err(e2);
+                    }
+                }
+            }
+            self.ctl.cmd(C::TURN_MOTOR, &[1], 1500)?;
+        }
+        self.shared.lock().unwrap().motors = true;
+        info!("STAGE", "Motors on (as the Optosky software before the first move)");
+        Ok(())
     }
 
     fn alive(&self) {
@@ -406,9 +429,7 @@ impl Worker {
                 return Err(McError::new("E203", "stopped"));
             }
             if !self.shared.lock().unwrap().motors {
-                self.ctl.cmd(C::TURN_MOTOR, &[1], 1000)?;
-                self.shared.lock().unwrap().motors = true;
-                info!("STAGE", "Motors on (as the Optosky software before the first move)");
+                self.motors_on_first()?;
             }
             let n = left.clamp(-self.cfg.chunk_steps, self.cfg.chunk_steps);
             let mut pos = (n > 0) != (ax == 2); // Z: 0xFF = up
@@ -551,74 +572,6 @@ impl Worker {
         drop(s);
         self.persist(false);
         info!("STAGE", "Safe state ({why}): laser, motors and light off");
-    }
-
-    /// A Raman spectrum, as the Optosky software takes it: the lamp off, the dark first if asked (laser off),
-    /// then the laser at `mw` and `avg` exposures of `int_ms` read out and averaged; the laser off and the lamp
-    /// back whatever happens. Stop ends it between reads.
-    pub fn spectrum(&mut self, mw: u32, int_ms: u32, avg: u32, dark: bool, gen: u64) -> McResult<Value> {
-        if !(1..=60_000).contains(&int_ms) || !(1..=100).contains(&avg) {
-            return Err(McError::new("E310", format!("integration {int_ms} ms (1..60000), average {avg} (1..100)")));
-        }
-        let lamp = self.shared.lock().unwrap().light;
-        let r = (|| -> McResult<Value> {
-            if lamp > 0 {
-                self.light(0)?;
-            }
-            self.ctl.cmd(C::SET_INTEGRATION, &(int_ms as u16).to_be_bytes(), 1000)?;
-            let dark_counts = if dark { Some(self.expose(C::START_DARK, &[], int_ms, avg, gen)?) } else { None };
-            self.laser(mw)?;
-            let counts = self.expose(C::START_ACQUIRE, &[1, 1], int_ms, avg, gen)?;
-            let shift = self.shared.lock().unwrap().calib.as_ref().map(|c| c.shifts_of(counts.len()));
-            let calib = self.shared.lock().unwrap().calib.as_ref().map(|c| c.json());
-            let p = self.shared.lock().unwrap().pos_um();
-            Ok(json!({"counts": counts, "dark": dark_counts, "shift": shift, "calibration": calib,
-                      "integration_ms": int_ms, "average": avg, "laser_mw": mw,
-                      "pos_um": [round3(p[0]), round3(p[1]), round3(p[2])], "t_ns": now_ns()}))
-        })();
-        if self.shared.lock().unwrap().laser > 0 {
-            if let Err(e) = self.laser(0) {
-                error!("RAMAN", "Laser off after the spectrum failed: {e}");
-            }
-        }
-        if lamp > 0 {
-            let _ = self.light(lamp);
-        }
-        r
-    }
-
-    /// `avg` exposures started by `start`, each read out after `int_ms`; the mean counts.
-    fn expose(&mut self, start: u8, data: &[u8], int_ms: u32, avg: u32, gen: u64) -> McResult<Vec<f64>> {
-        let mut sum = vec![0.0; crate::spectro::PIXELS];
-        for _ in 0..avg {
-            self.ctl.cmd(start, data, 1000)?;
-            let end = now_ns() + int_ms as u64 * 1_000_000;
-            while now_ns() < end {
-                self.tick.store(now_ns(), Ordering::Relaxed);
-                if self.stop_gen.load(Ordering::SeqCst) != gen {
-                    return Err(McError::new("E116", "spectrum stopped"));
-                }
-                std::thread::sleep(Duration::from_millis(20).min(Duration::from_nanos(end.saturating_sub(now_ns()))));
-            }
-            let mut got = None;
-            for _ in 0..4 {
-                match self.ctl.cmd(C::READ_CCD, &[0], 3000) {
-                    Ok(d) => {
-                        got = crate::spectro::counts(&d);
-                        if got.is_some() {
-                            break;
-                        }
-                    }
-                    Err(e) => warn!("RAMAN", "CCD readout: {e}, again"),
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let c = got.ok_or_else(|| McError::new("E311", "the CCD gave no data"))?;
-            for (s, v) in sum.iter_mut().zip(c) {
-                *s += v;
-            }
-        }
-        Ok(sum.into_iter().map(|s| (s / avg as f64 * 100.0).round() / 100.0).collect())
     }
 
     pub fn laser_off_now(&mut self) {

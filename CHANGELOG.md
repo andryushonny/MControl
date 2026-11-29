@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.38
+- Focus points (tool *Focus pts*, `P`): Enter marks the stage's x, y, z for the objective on (each objective and sample its own); a click removes one. Scans start every frame at the z of the 4 nearest points weighted by 1/distance (autofocus, if on, refines from there); a selection's *Go* goes to that z too; the z under the cursor shown on the map.
+- Export: every picture next to `drawing.dxf` in one folder, `<selection>_X_Y.png`, referred to as `.\<selection>_X_Y.png` (as AutoCAD writes it), so a DWG saved there finds them.
+- The map shows only the maps taken with the objective on now; each objective keeps its own preview (the explored area) when you switch.
+- A selection with a new map moves to the top of the list: drawn over the older ones (and the top layer of the export).
+- The Raman spectrometer, the Raman window and the laser button and settings are gone from the operator program (Stop still switches the laser off). The server's `spectrum` command is gone too.
+- Server: the first move no longer fails with a serial error: if switching the motors on (before the first move, as the Optosky software) makes the USB port hiccup, the port is opened again and asked once more.
+
 ## 0.6.37
 - *Mark entity* on every selection's card: Crystal, Cross, Dirt or Other (one class per selection), shown as a coloured chip on the card and next to the selection's name on the map; kept in project.json, into the lab journal. For labelling a dataset (MaskTerial or another network).
 - Settings → *Entity classes*: add, rename (the marked selections follow), recolour or remove classes; how many selections carry each.

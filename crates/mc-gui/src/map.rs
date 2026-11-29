@@ -72,7 +72,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     // stitched maps: bottom of the list first, so the top of the list lies on top
     let sample = app.proj.sample().clone();
-    for s in sample.selections.iter().rev().filter(|s| s.visible) {
+    // only the maps taken with the objective on now (each objective its own picture of the sample)
+    let on_now = app.proj.optics().objective.clone();
+    for s in sample.selections.iter().rev().filter(|s| s.visible && app.proj.optics_of(s).objective == on_now) {
         if let Some(m) = s.best_scan().and_then(|sc| sc.map.clone()) {
             if let (Some(p), Some(raw)) = (app.maps.get_mut(&m), app.map_raw.get(&m)) {
                 // where the map stands: as stitched, then Align's correction
@@ -87,6 +89,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         selection(&painter, &view, s, app.focus == Some(s.id), &app.proj.tags);
     }
     live(app, &ctx, &painter, &view, &mut budget);
+    focus_marks(app, &painter, &view, resp.hover_pos().map(|h| view.to_stage(h)));
     // a corner of the substrate found: its two edges, red and blue, for the operator to say which runs left-right
     if let Some((_, c)) = &app.corner {
         let o = app.proj.optics();
@@ -111,24 +114,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             None => ("?".to_string(), Color32::from_gray(200)),
         };
         painter.text(p + egui::vec2(9.0, -9.0), Align2::LEFT_BOTTOM, t, FontId::monospace(12.0), col);
-    }
-    // the Raman spectra of this sample, and where the laser spot is now
-    for sp in &sample.spectra {
-        let at = view.to_screen(sp.at_um);
-        let sel = app.raman_sel == Some(sp.id);
-        let col = if sel { Color32::from_rgb(255, 120, 255) } else { Color32::from_rgb(220, 80, 220) };
-        painter.circle_filled(at, if sel { 5.0 } else { 3.5 }, col);
-        painter.text(at + egui::vec2(6.0, -6.0), Align2::LEFT_BOTTOM, &sp.name, FontId::proportional(12.0), col);
-    }
-    if let Some(p) = stage.filter(|_| app.raman_open || app.link.lamps().1 > 0) {
-        let at = view.to_screen([p[0] + app.proj.raman.spot_um[0], p[1] + app.proj.raman.spot_um[1]]);
-        let r = (view.to_screen([p[0] + 1.0, p[1]]) - view.to_screen([p[0], p[1]])).length().max(5.0); // the spot, about 2 um across
-        let red = Color32::from_rgb(255, 60, 60);
-        painter.circle_stroke(at, r, Stroke::new(1.5, red));
-        painter.line_segment([at - egui::vec2(r + 6.0, 0.0), at - egui::vec2(r + 1.0, 0.0)], Stroke::new(1.0, red));
-        painter.line_segment([at + egui::vec2(r + 1.0, 0.0), at + egui::vec2(r + 6.0, 0.0)], Stroke::new(1.0, red));
-        painter.line_segment([at - egui::vec2(0.0, r + 6.0), at - egui::vec2(0.0, r + 1.0)], Stroke::new(1.0, red));
-        painter.line_segment([at + egui::vec2(0.0, r + 1.0), at + egui::vec2(0.0, r + 6.0)], Stroke::new(1.0, red));
     }
     if let Some(p) = stage {
         let s = view.to_screen([p[0], p[1]]);
@@ -195,9 +180,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
+        Tool::Focus => {
+            // a click on a focus point removes it
+            if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let ob = app.proj.optics().objective.clone();
+                    let marks = app.proj.sample().focus_marks.get(&ob).cloned().unwrap_or_default();
+                    if let Some(k) = marks.iter().position(|m| (view.to_screen([m[0], m[1]]) - pos).length() < 12.0) {
+                        let m = marks[k];
+                        if let Some(list) = app.proj.sample_mut().focus_marks.get_mut(&ob) {
+                            list.remove(k);
+                        }
+                        app.act("focus point removed", serde_json::json!({"objective": ob, "x": m[0], "y": m[1], "z": m[2]}));
+                        app.message = format!("focus point at ({:.0}, {:.0}) removed", m[0], m[1]);
+                        app.changed();
+                    }
+                }
+            }
+            if app.keys.pressed(ui, Act::Done) && !ui.ctx().text_edit_focused() {
+                app.mark_focus();
+            }
+        }
         Tool::Explore => {}
     }
-    if resp.double_clicked() && app.tool == Tool::Explore {
+    if resp.double_clicked() && matches!(app.tool, Tool::Explore | Tool::Focus) {
         if let Some(h) = hover {
             app.link.send(json!({"cmd": "goto", "x": h[0], "y": h[1]}));
         }
@@ -299,12 +305,6 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     if app.keys.pressed(ui, Act::Light) {
         app.toggle_light();
     }
-    if app.keys.pressed(ui, Act::LaserOn) {
-        app.laser(true);
-    }
-    if app.keys.pressed(ui, Act::LaserOff) {
-        app.laser(false);
-    }
     if app.keys.pressed(ui, Act::Follow) {
         app.follow = true;
     }
@@ -313,9 +313,6 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     }
     if app.keys.pressed(ui, Act::Snap) {
         app.link.send(json!({"cmd": "snap"}));
-    }
-    if app.keys.pressed(ui, Act::Raman) {
-        app.raman_measure();
     }
 }
 
@@ -345,6 +342,37 @@ fn scale_bar(painter: &egui::Painter, view: &View) {
     painter.line_segment([p, p + egui::vec2(len, 0.0)], Stroke::new(3.0, Color32::WHITE));
     let label = if step >= 1000.0 { format!("{} mm", step / 1000.0) } else { format!("{step} um") };
     painter.text(p + egui::vec2(len / 2.0, -4.0), Align2::CENTER_BOTTOM, label, FontId::monospace(12.0), Color32::WHITE);
+}
+
+/// The focus points of the objective on: drawn in the Focus points tool (dimmer in the others), with the z they
+/// give under the cursor.
+fn focus_marks(app: &App, painter: &egui::Painter, view: &View, hover: Option<[f64; 2]>) {
+    let ob = &app.proj.optics().objective;
+    let Some(marks) = app.proj.sample().focus_marks.get(ob).filter(|m| !m.is_empty()) else {
+        if app.tool == Tool::Focus {
+            if let Some(h) = hover {
+                painter.text(view.to_screen(h) + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, format!("no focus points for {ob} yet: focus here, Enter marks it"), FontId::proportional(12.0), Color32::from_rgb(120, 220, 255));
+            }
+        }
+        return;
+    };
+    let on = app.tool == Tool::Focus;
+    let col = if on { Color32::from_rgb(120, 220, 255) } else { Color32::from_rgba_unmultiplied(120, 220, 255, 110) };
+    for (k, m) in marks.iter().enumerate() {
+        let c = view.to_screen([m[0], m[1]]);
+        let d = 6.0;
+        painter.add(Shape::closed_line(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], Stroke::new(2.0, col)));
+        if on {
+            painter.text(c + egui::vec2(9.0, -9.0), Align2::LEFT_BOTTOM, format!("F{} z {:.1}", k + 1, m[2]), FontId::proportional(12.0), col);
+        }
+    }
+    if on {
+        if let Some(h) = hover {
+            if let Some(z) = crate::focus::z_from_marks(marks, h[0], h[1]) {
+                painter.text(view.to_screen(h) + egui::vec2(14.0, 14.0), Align2::LEFT_TOP, format!("z here {z:.1} um (4 nearest of {}, by 1/distance)", marks.len()), FontId::proportional(12.0), col);
+            }
+        }
+    }
 }
 
 pub fn outline(painter: &egui::Painter, view: &View, r: &Rect, stroke: Stroke) {

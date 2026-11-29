@@ -23,7 +23,6 @@ mod panels;
 mod picture;
 mod pixels;
 mod project;
-mod raman;
 mod scan;
 mod summary;
 mod watch;
@@ -66,6 +65,8 @@ pub enum Tool {
     Lattice,
     /// a click on something that should be grey: the white balance
     White,
+    /// focus points by hand: Enter marks the stage's x, y, z for the objective on; a click on one removes it
+    Focus,
 }
 
 /// A scan waiting in the queue.
@@ -129,6 +130,8 @@ pub struct App {
     load_rx: Receiver<(String, Result<(Arc<Pyramid>, geom::Affine), String>)>,
     /// the preview map: small pictures of where the camera has been
     pub thumbs: Vec<Picture>,
+    /// the preview ("fog of war") of the other objectives, kept while another is on
+    pub thumbs_kept: std::collections::HashMap<String, Vec<Picture>>,
     pub last_thumb: (P2, Instant),
     pub live_pic: Option<(u64, Picture)>,
     pub jobs: Vec<Arc<Mutex<scan::Job>>>,
@@ -199,14 +202,6 @@ pub struct App {
     /// a flat field being taken
     pub flat_job: Option<Arc<Mutex<flat::Job>>>,
     pub summary_open: bool,
-    /// the Raman window, a spectrum being taken, the laser spot being looked for, the spectrum shown
-    pub raman_open: bool,
-    /// the laser locked in this program (Settings): no laser, no Raman, so a stray click burns nothing
-    pub laser_locked: bool,
-    pub raman_job: Option<Arc<Mutex<raman::Job>>>,
-    pub spot_job: Option<Arc<Mutex<Option<Result<geom::P2, String>>>>>,
-    pub raman_sel: Option<u32>,
-    pub raman_data: Option<(u32, Result<raman::Data, String>)>,
     /// a change of the sample's crosses waiting for a second choice
     pub design_confirm: Option<String>,
     /// the stitch shown in Summary (its map folder, relative)
@@ -273,6 +268,7 @@ impl App {
             load_tx,
             load_rx,
             thumbs: vec![],
+            thumbs_kept: Default::default(),
             last_thumb: ([f64::MAX, f64::MAX], Instant::now()),
             live_pic: None,
             jobs: vec![],
@@ -316,12 +312,6 @@ impl App {
             corner_shown: false,
             arrows_move_stage: stored("arrows_move_stage").as_deref() == Some("true"),
             summary_open: false,
-            raman_open: false,
-            laser_locked: stored("laser_locked").as_deref() == Some("true"),
-            raman_job: None,
-            spot_job: None,
-            raman_sel: None,
-            raman_data: None,
             design_confirm: None,
             summary_pick: None,
             settings_open: false,
@@ -933,7 +923,17 @@ impl App {
                 if entry.map.is_some() && s.fix.take().is_some() {
                     self.message.push_str("; align again before export");
                 }
+                let fresh = entry.map.is_some();
                 s.scans.push(entry);
+                // a new map goes on top: drawn over the older ones (and first in the list, the export's top layer)
+                if fresh {
+                    for smp in self.proj.samples.iter_mut() {
+                        if let Some(k) = smp.selections.iter().position(|x| x.id == id) {
+                            let sel = smp.selections.remove(k);
+                            smp.selections.insert(0, sel);
+                        }
+                    }
+                }
             }
             self.changed();
             // the last round of a group: vote
@@ -953,7 +953,7 @@ impl App {
             step_um: self.proj.step_um,
             mstitch: self.proj.scan.mstitch.clone(),
             wb: self.proj.wb,
-            focus: focus::Settings { on: self.proj.scan.autofocus, drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective) },
+            focus: focus::Settings { on: self.proj.scan.autofocus, drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective), marks: self.proj.sample().focus_marks.get(&self.proj.optics_of(sel).objective).cloned().unwrap_or_default() },
             surface: Some(self.proj.path("surface.csv")),
             anchors: self.anchors_for(sel),
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
@@ -1401,8 +1401,14 @@ impl App {
     /// The operator has put the objective on: carry on.
     pub fn objective_changed(&mut self, name: &str) {
         if let Some(k) = self.proj.objectives.iter().position(|o| o.objective == name) {
+            if k != self.proj.current {
+                // each objective keeps its own preview: put this one's aside, bring the other's back
+                let old = self.proj.optics().objective.clone();
+                let mine = std::mem::take(&mut self.thumbs);
+                self.thumbs_kept.insert(old, mine);
+                self.thumbs = self.thumbs_kept.remove(name).unwrap_or_default();
+            }
             self.proj.current = k;
-            self.thumbs.clear();
             self.apply_camera();
             self.changed();
         }
@@ -1419,110 +1425,26 @@ impl App {
         self.link.send(serde_json::json!({"cmd": "light", "level": level}));
     }
 
-    /// Laser on at the project's power, or off. Off always works; on needs a power set and a server started
-    /// without --no-laser, and the laser not locked here.
-    pub fn laser(&mut self, on: bool) {
-        if !on {
-            self.link.send(serde_json::json!({"cmd": "laser", "mw": 0}));
+    /// A focus point here: the stage's x, y, z for the objective on.
+    pub fn mark_focus(&mut self) {
+        let Some(p) = self.link.stage_pos() else {
+            self.message = "focus points: not connected".into();
             return;
-        }
-        if self.laser_locked {
-            self.message = "laser locked (Settings): unlock it first".into();
-            return;
-        }
-        let (_, _, max) = self.link.lamps();
-        if self.proj.laser_mw == 0 {
-            self.message = "laser: set its power in Settings first".into();
-            return;
-        }
-        let mw = if max > 0 { self.proj.laser_mw.min(max) } else { self.proj.laser_mw };
-        self.link.send(serde_json::json!({"cmd": "laser", "mw": mw}));
+        };
+        let ob = self.proj.optics().objective.clone();
+        let list = self.proj.sample_mut().focus_marks.entry(ob.clone()).or_default();
+        // one point per place: a new one near an old one replaces it
+        list.retain(|m| (m[0] - p[0]).hypot(m[1] - p[1]) > 5.0);
+        list.push([p[0], p[1], p[2]]);
+        let n = list.len();
+        self.act("focus point", json!({"objective": ob, "x": p[0], "y": p[1], "z": p[2]}));
+        self.message = format!("focus point {n} for {ob}: z {:.1} um at ({:.0}, {:.0})", p[2], p[0], p[1]);
+        self.changed();
     }
 
-    /// Lock or unlock the laser; locking switches it off now.
-    pub fn lock_laser(&mut self, lock: bool) {
-        self.laser_locked = lock;
-        if lock {
-            self.link.send(serde_json::json!({"cmd": "laser", "mw": 0}));
-        }
-        self.act("laser_lock", json!({"locked": lock}));
-    }
-
-    /// A Raman spectrum where the laser spot is, with a frame of the place (Raman window).
-    pub fn raman_measure(&mut self) {
-        if self.raman_job.is_some() || self.link.stage_pos().is_none() {
-            return;
-        }
-        let s = self.proj.raman.clone();
-        if self.laser_locked {
-            self.message = "Raman: the laser is locked (Settings, or the Raman window): unlock it first".into();
-            self.raman_open = true;
-            return;
-        }
-        if s.laser_mw == 0 {
-            self.message = "Raman: set the laser power in the Raman window first".into();
-            self.raman_open = true;
-            return;
-        }
-        let id = self.proj.sample().spectra.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-        let name = format!("R{id}");
-        let rel = format!("raman/{}/R{id:03}_{}", export::layer_name(&self.proj.sample().name), now_text().replace([':', ' '], "-"));
-        self.raman_job = Some(raman::start(self.link.clone(), s.clone(), self.proj.optics().clone(), self.proj.wb, self.proj.folder.clone(), rel, id, name));
-        self.raman_open = true;
-        self.message = format!("Raman: taking a spectrum ({:.0} s)...", s.seconds());
-    }
-
-    pub fn find_laser_spot(&mut self) {
-        if self.spot_job.is_some() || self.link.stage_pos().is_none() {
-            return;
-        }
-        if self.laser_locked {
-            self.message = "laser locked: unlock it first".into();
-            return;
-        }
-        let mw = self.proj.raman.laser_mw.clamp(1, 2);
-        self.spot_job = Some(raman::find_spot(self.link.clone(), mw, self.proj.optics().clone()));
-        self.message = "looking for the laser spot...".into();
-    }
-
-    fn poll_raman(&mut self) {
-        let done = self.raman_job.as_ref().and_then(|j| j.lock().unwrap().result.take());
-        if let Some(r) = done {
-            self.raman_job = None;
-            match r {
-                Ok((sp, data)) => {
-                    self.message = match sp.peak {
-                        Some(p) => format!("Raman {}: strongest line at {:.1} ({:.0} counts)", sp.name, p[0], p[1]),
-                        None => format!("Raman {} taken", sp.name),
-                    };
-                    self.act("raman", json!({"spectrum": sp.name, "at_um": sp.at_um, "laser_mw": sp.laser_mw, "integration_ms": sp.integration_ms, "average": sp.average, "peak": sp.peak}));
-                    self.raman_sel = Some(sp.id);
-                    self.raman_data = Some((sp.id, Ok(data)));
-                    self.proj.sample_mut().spectra.push(sp);
-                    self.dirty = true;
-                }
-                Err(e) => self.message = format!("Raman: {e}"),
-            }
-        }
-        let spot = self.spot_job.as_ref().and_then(|j| j.lock().unwrap().take());
-        if let Some(r) = spot {
-            self.spot_job = None;
-            match r {
-                Ok(p) => {
-                    self.proj.raman.spot_um = p;
-                    self.dirty = true;
-                    self.message = format!("laser spot: {:+.1}, {:+.1} um from the frame centre", p[0], p[1]);
-                }
-                Err(e) => self.message = format!("laser spot: {e}"),
-            }
-        }
-        // the spectrum shown, read from its folder when picked
-        if let Some(id) = self.raman_sel {
-            if self.raman_data.as_ref().map(|d| d.0) != Some(id) {
-                let d = self.proj.sample().spectra.iter().find(|x| x.id == id).map(|x| raman::Data::load(&self.proj.path(&x.dir)));
-                self.raman_data = d.map(|d| (id, d));
-            }
-        }
+    /// The laser off (Stop switches it off too, should something have switched it on).
+    pub fn laser_off(&mut self) {
+        self.link.send(serde_json::json!({"cmd": "laser", "mw": 0}));
     }
 
     fn watch_objective(&mut self) {
@@ -1545,7 +1467,7 @@ impl App {
             return;
         }
         let link = self.link.clone();
-        let s = focus::Settings { on: true, drop: 1.0, max_um: self.proj.scan.focus_max_um, settle_ms: self.proj.scan.settle_ms, window_um: self.proj.scan.focus_window_um, mode: focus::Mode::Precise, dof_um: focus::dof_um(&self.proj.optics().objective) };
+        let s = focus::Settings { on: true, drop: 1.0, max_um: self.proj.scan.focus_max_um, settle_ms: self.proj.scan.settle_ms, window_um: self.proj.scan.focus_window_um, mode: focus::Mode::Precise, dof_um: focus::dof_um(&self.proj.optics().objective), marks: vec![] };
         let dir = self.proj.path("focus");
         let surface = Some(self.proj.path("surface.csv"));
         let out = Arc::new(Mutex::new(None));
@@ -1636,7 +1558,7 @@ impl App {
     pub fn stop_all(&mut self) {
         self.link.send(serde_json::json!({"cmd": "stop"}));
         if self.link.lamps().1 > 0 {
-            self.laser(false);
+            self.laser_off();
         }
         for j in &self.jobs {
             j.lock().unwrap().stop = true;
@@ -1713,8 +1635,8 @@ impl App {
                     st.lock().unwrap().stage = format!("cutting {name}");
                     let src = export::Source { rect: *rect, map: pyr.base(), to_stage: *a, opacity: *opacity };
                     let umpp = a.scale();
-                    let dir = out.join("squares").join(export::layer_name(name));
-                    let sq = export::cut(&src, &lat, orient, umpp, &dir, &mut |_, _| {})?;
+                    // every picture next to the drawing (a DWG saved there finds them), named by its selection
+                    let sq = export::cut_named(&src, &lat, orient, umpp, &out, &format!("{}_", export::layer_name(name)), &mut |_, _| {})?;
                     layers.push((name.clone(), *color, *rect, sq));
                     st.lock().unwrap().done = k + 1;
                 }
@@ -1807,7 +1729,6 @@ impl eframe::App for App {
                 self.focusing = None;
             }
         }
-        self.poll_raman();
         self.run_queue();
         panels::top(self, ui);
         panels::status(self, ui);
@@ -1822,7 +1743,6 @@ impl eframe::App for App {
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
-        panels::raman_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
         panels::objective_hint(self, ui.ctx());
         // the queue kept with the project; time in each tool
@@ -1835,6 +1755,7 @@ impl eframe::App for App {
             Tool::Explore => "Explore",
             Tool::Select => "Select",
             Tool::Lattice => "Lattice",
+            Tool::Focus => "Focus points",
             _ => "other tool",
         };
         let folder = self.proj.folder.clone();
@@ -1865,7 +1786,6 @@ impl eframe::App for App {
         storage.set_string("arrow_dirs", serde_json::to_string(&self.arrow_dirs).unwrap_or_default());
         storage.set_string("view_rot", self.view_rot.to_string());
         storage.set_string("arrows_move_stage", self.arrows_move_stage.to_string());
-        storage.set_string("laser_locked", self.laser_locked.to_string());
         storage.set_string("keys", self.keys.save());
         storage.set_string("arrow_frac", self.arrow_frac.to_string());
     }

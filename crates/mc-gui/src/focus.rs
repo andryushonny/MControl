@@ -189,6 +189,28 @@ pub struct Settings {
     pub mode: Mode,
     /// the objective's depth of field, um: the steps of the search
     pub dof_um: f64,
+    /// focus points set by hand for this objective (x, y, z um): each frame starts at the z they give there
+    pub marks: Vec<[f64; 3]>,
+}
+
+/// z at (x, y) from the focus points set by hand: the 4 nearest, weighted by 1 / distance (a point under
+/// a micron away gives its own z). None without points.
+pub fn z_from_marks(marks: &[[f64; 3]], x: f64, y: f64) -> Option<f64> {
+    if marks.is_empty() {
+        return None;
+    }
+    let mut d: Vec<(f64, f64)> = marks.iter().map(|m| (((m[0] - x).powi(2) + (m[1] - y).powi(2)).sqrt(), m[2])).collect();
+    d.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    if d[0].0 < 1.0 {
+        return Some(d[0].1);
+    }
+    let near = &d[..d.len().min(4)];
+    let (mut sw, mut swz) = (0.0, 0.0);
+    for (dist, z) in near {
+        sw += 1.0 / dist;
+        swz += z / dist;
+    }
+    Some(swz / sw)
 }
 
 pub struct Shot {
@@ -254,10 +276,17 @@ impl Focus {
     }
 
     pub fn predict(&self, x: f64, y: f64, z0: f64) -> f64 {
+        if !self.s.marks.is_empty() {
+            return self.predict_free(x, y, z0);
+        }
         self.clamp(self.predict_free(x, y, z0))
     }
 
     fn predict_free(&self, x: f64, y: f64, z0: f64) -> f64 {
+        // focus points set by hand win: z from the nearest of them
+        if let Some(z) = z_from_marks(&self.s.marks, x, y) {
+            return z;
+        }
         // autofocus off: z stays where it was when the scan began
         if !self.s.on {
             return z0;
@@ -524,10 +553,21 @@ mod tests {
 
     #[test]
     fn surface_plane() {
-        let mut f = Focus { s: Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: Mode::Precise, dof_um: 9.0 }, recent: VecDeque::new(), points: vec![], since_plain: 99, since_search: 99, csv: None, surface: None, tag: String::new(), center: None };
+        let mut f = Focus { s: Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: Mode::Precise, dof_um: 9.0, marks: vec![] }, recent: VecDeque::new(), points: vec![], since_plain: 99, since_search: 99, csv: None, surface: None, tag: String::new(), center: None };
         for (x, y) in [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (100.0, 100.0)] {
             f.points.push([x, y, 5.0 + 0.02 * x - 0.01 * y, 1.0]);
         }
         assert!((f.predict(300.0, 200.0, 0.0) - (5.0 + 6.0 - 2.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn focus_points_by_nearest() {
+        let m = [[0.0, 0.0, 10.0], [100.0, 0.0, 20.0], [0.0, 100.0, 30.0], [100.0, 100.0, 40.0], [1000.0, 1000.0, 99.0]];
+        assert_eq!(z_from_marks(&m, 0.2, 0.0), Some(10.0));
+        let c = z_from_marks(&m, 50.0, 50.0).unwrap();
+        assert!((c - 25.0).abs() < 1e-9, "{c}"); // the 4 corners, equally far
+        let e = z_from_marks(&m, 25.0, 0.0).unwrap();
+        assert!(e > 10.0 && e < 20.0);
+        assert_eq!(z_from_marks(&[], 1.0, 1.0), None);
     }
 }

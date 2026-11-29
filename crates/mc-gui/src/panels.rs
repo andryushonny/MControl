@@ -10,7 +10,7 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
 
             use crate::keys::Act;
-            for (t, name, act) in [(Tool::Explore, "Explore", Act::Explore), (Tool::Select, "Select", Act::Select), (Tool::Lattice, "Lattice", Act::Lattice)] {
+            for (t, name, act) in [(Tool::Explore, "Explore", Act::Explore), (Tool::Select, "Select", Act::Select), (Tool::Lattice, "Lattice", Act::Lattice), (Tool::Focus, "Focus pts", Act::FocusPoints)] {
                 let k = app.keys.text(act);
                 let label = if k.is_empty() { name.to_string() } else { format!("{name} ({k})") };
                 if ui.selectable_label(app.tool == t, label).clicked() {
@@ -19,7 +19,7 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             if !ui.ctx().text_edit_focused() && app.capturing.is_none() {
-                for (k, t) in [(Act::Explore, Tool::Explore), (Act::Select, Tool::Select), (Act::Lattice, Tool::Lattice)] {
+                for (k, t) in [(Act::Explore, Tool::Explore), (Act::Select, Tool::Select), (Act::Lattice, Tool::Lattice), (Act::FocusPoints, Tool::Focus)] {
                     if app.keys.pressed(ui, k) {
                         app.tool = t;
                         app.anchor = None;
@@ -30,34 +30,13 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
                 app.link.send(json!({"cmd": "snap"}));
             }
-            let busy_r = app.raman_job.is_some();
-            let rl = if busy_r { RichText::new("Raman...").color(Color32::from_rgb(255, 120, 255)) } else { RichText::new(with_key("Raman", app.keys.text(crate::keys::Act::Raman))) };
-            let rb = ui.add_enabled(!busy_r && !app.laser_locked, egui::Button::new(rl)).on_hover_text(format!(
-                "a Raman spectrum where the red ring is (the laser spot), with a frame of the place: lamp off, dark, laser {} mW for {} ms x {}, laser off, lamp back. Right click: the Raman window",
-                app.proj.raman.laser_mw, app.proj.raman.integration_ms, app.proj.raman.average));
-            if rb.clicked() {
-                app.raman_measure();
-            }
-            if rb.secondary_clicked() {
-                app.raman_open = !app.raman_open;
-            }
             if ui.button(RichText::new(with_key("Stop", app.keys.text(crate::keys::Act::Stop))).color(Color32::from_rgb(255, 120, 100))).on_hover_text("stops the stage and the scan; the queue pauses").clicked() {
                 app.stop_all();
             }
-            let (light, laser_mw, _) = app.link.lamps();
+            let (light, _, _) = app.link.lamps();
             let lt = if light > 0 { RichText::new(format!("Light {light}")).color(Color32::from_rgb(250, 220, 120)) } else { RichText::new("Light off") };
             if ui.button(lt).on_hover_text("F2: on / off (level in Settings)").clicked() {
                 app.toggle_light();
-            }
-            let lz = if laser_mw > 0 {
-                RichText::new(format!("LASER {laser_mw} mW")).strong().color(Color32::from_rgb(255, 70, 70))
-            } else if app.laser_locked {
-                RichText::new("Laser locked").color(Color32::from_gray(120))
-            } else {
-                RichText::new("Laser off")
-            };
-            if ui.button(lz).on_hover_text("Shift+F3: on, F3 or Space: off (power in Settings)").clicked() {
-                app.laser(laser_mw == 0);
             }
             let busy_f = app.focusing.is_some();
             if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("find focus here (as a scan does); by hand: . and , keys (Shift: x5)").clicked() {
@@ -410,7 +389,12 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 "down" if k + 1 < app.proj.sample().selections.len() => app.proj.sample_mut().selections.swap(k, k + 1),
                 "go" => {
                     let c = rect.center();
-                    app.link.send(json!({"cmd": "goto", "x": c[0], "y": c[1]}));
+                    // with focus points for the objective on: their z there too
+                    let ob = app.proj.optics().objective.clone();
+                    match app.proj.sample().focus_marks.get(&ob).and_then(|m| crate::focus::z_from_marks(m, c[0], c[1])) {
+                        Some(z) => app.link.send(json!({"cmd": "goto", "x": c[0], "y": c[1], "z": z})),
+                        None => app.link.send(json!({"cmd": "goto", "x": c[0], "y": c[1]})),
+                    }
                 }
                 "nudge" => {
                     app.nudging = if app.nudging == Some(id) { None } else { Some(id) };
@@ -667,7 +651,7 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.end_row();
             ui.label("Light (F2)");
             ui.horizontal(|ui| {
-                let (light, laser_mw, laser_max) = app.link.lamps();
+                let (light, _, _) = app.link.lamps();
                 let mut on = light > 0;
                 if ui.checkbox(&mut on, "on").changed() {
                     app.toggle_light();
@@ -680,32 +664,6 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                     if light > 0 {
                         app.link.send(json!({"cmd": "light", "level": lv}));
                     }
-                }
-                let _ = (laser_mw, laser_max);
-            });
-            ui.end_row();
-            ui.label("Laser (Shift+F3 on, F3 off)");
-            ui.horizontal(|ui| {
-                let (_, laser_mw, laser_max) = app.link.lamps();
-                let mut mw = app.proj.laser_mw;
-                let top = if laser_max > 0 { laser_max } else { 100 };
-                if ui.add(egui::DragValue::new(&mut mw).range(0..=top).suffix(" mW")).changed() {
-                    app.proj.laser_mw = mw;
-                    changed = true;
-                }
-                if laser_max > 0 {
-                    ui.label(RichText::new(format!("max {laser_max}")).weak());
-                }
-                if laser_mw > 0 {
-                    if ui.button(RichText::new(format!("Switch off ({laser_mw} mW on)")).color(Color32::from_rgb(255, 90, 90))).clicked() {
-                        app.laser(false);
-                    }
-                } else if ui.add_enabled(!app.laser_locked, egui::Button::new("Switch on")).clicked() {
-                    app.laser(true);
-                }
-                let mut lock = app.laser_locked;
-                if ui.checkbox(&mut lock, "Lock").on_hover_text("no laser and no Raman from this program, so a stray click or key burns nothing; locking switches the laser off. Kept for the next start").changed() {
-                    app.lock_laser(lock);
                 }
             });
             ui.end_row();
@@ -1951,127 +1909,5 @@ pub fn markdown(ui: &mut egui::Ui, text: &str) {
         } else {
             inline(ui, s, body, false);
         }
-    }
-}
-
-/// Raman: how spectra are taken, the laser spot, the spectra of this sample and the one picked, drawn.
-pub fn raman_window(app: &mut App, ctx: &egui::Context) {
-    if !app.raman_open {
-        return;
-    }
-    let mut open = true;
-    let mut changed = false;
-    egui::Window::new("Raman").open(&mut open).default_width(640.0).resizable(true).show(ctx, |ui| {
-        let (_, laser_now, laser_max) = app.link.lamps();
-        egui::Grid::new("raman_set").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            let r = &mut app.proj.raman;
-            ui.label("Laser");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut r.laser_mw).range(0..=if laser_max > 0 { laser_max } else { 500 }).suffix(" mW")).changed();
-                ui.label(RichText::new(format!("on the sample; max {laser_max} mW. Thin dark flakes (BiSbTeSe) burn: start at 1-5 mW and check that a second spectrum matches the first")).weak().size(11.0));
-            });
-            ui.end_row();
-            ui.label("Integration");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut r.integration_ms).range(10..=30_000).speed(10.0).suffix(" ms")).changed();
-                ui.label("x");
-                changed |= ui.add(egui::DragValue::new(&mut r.average).range(1..=50)).changed();
-                ui.label("averaged");
-                changed |= ui.checkbox(&mut r.dark, "dark first, subtracted").changed();
-            });
-            ui.end_row();
-            ui.label("");
-            let secs = r.seconds();
-            let warn = secs > 100.0;
-            ui.label(RichText::new(format!("{secs:.0} s per spectrum{}", if warn { ": too long for one command, at most 100 s" } else { "" })).color(if warn { Color32::from_rgb(250, 200, 60) } else { Color32::from_gray(150) }).size(11.0));
-            ui.end_row();
-            ui.label("Laser spot");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut r.spot_um[0]).speed(0.1).suffix(" um")).changed();
-                changed |= ui.add(egui::DragValue::new(&mut r.spot_um[1]).speed(0.1).suffix(" um")).changed();
-                ui.label(RichText::new("from the frame centre: the red ring on the map").weak().size(11.0));
-            });
-            ui.end_row();
-        });
-        ui.horizontal(|ui| {
-            let busy = app.raman_job.is_some();
-            let can = !busy && !app.laser_locked && app.link.stage_pos().is_some() && app.proj.raman.seconds() <= 100.0;
-            let label = match &app.raman_job {
-                Some(j) => format!("Taking: {}...", j.lock().unwrap().phase),
-                None => "Take spectrum".into(),
-            };
-            if ui.add_enabled(can, egui::Button::new(RichText::new(label).strong())).on_hover_text("bring the flake into the red ring first; the frame of the place is kept with the spectrum").clicked() {
-                app.raman_measure();
-            }
-            let sb = app.spot_job.is_some();
-            if ui.add_enabled(!sb && !busy && !app.laser_locked && app.link.stage_pos().is_some(), egui::Button::new(if sb { "Finding..." } else { "Find spot" }))
-                .on_hover_text("lamp off, laser on at 1-2 mW, one frame: the brightest blob is the spot. Best on bare substrate, in focus")
-                .clicked()
-            {
-                app.find_laser_spot();
-            }
-            let mut lock = app.laser_locked;
-            if ui.checkbox(&mut lock, "Laser locked").on_hover_text("no laser and no Raman until unlocked (also in Settings)").changed() {
-                app.lock_laser(lock);
-            }
-            if laser_now > 0 {
-                ui.label(RichText::new(format!("LASER ON {laser_now} mW")).strong().color(Color32::from_rgb(255, 70, 70)));
-            }
-        });
-        ui.separator();
-        // the spectra of this sample, newest first
-        let spectra = app.proj.sample().spectra.clone();
-        if spectra.is_empty() {
-            ui.label(RichText::new("No spectra on this sample yet.").weak());
-        } else {
-            egui::ScrollArea::vertical().id_salt("raman_list").max_height(130.0).show(ui, |ui| {
-                for sp in spectra.iter().rev() {
-                    let peak = sp.peak.map(|p| format!("  line {:.1} ({:.0})", p[0], p[1])).unwrap_or_default();
-                    let t = format!("{}  {}  ({:.1}, {:.1}) um  {} mW, {} ms x {}  {}{peak}", sp.name, sp.when, sp.at_um[0], sp.at_um[1], sp.laser_mw, sp.integration_ms, sp.average, sp.objective);
-                    let r = ui.selectable_label(app.raman_sel == Some(sp.id), t);
-                    if r.clicked() {
-                        app.raman_sel = Some(sp.id);
-                    }
-                }
-            });
-        }
-        if let Some(id) = app.raman_sel {
-            ui.separator();
-            match &app.raman_data {
-                Some((i, Ok(d))) if *i == id => crate::raman::plot(ui, d, 260.0),
-                Some((i, Err(e))) if *i == id => {
-                    ui.label(RichText::new(e).color(Color32::from_rgb(255, 120, 100)));
-                }
-                _ => {}
-            }
-            if let Some(k) = app.proj.sample().spectra.iter().position(|x| x.id == id) {
-                ui.horizontal(|ui| {
-                    let sp = app.proj.sample().spectra[k].clone();
-                    ui.label(RichText::new(format!("{} in {}", sp.name, sp.dir)).weak().size(11.0));
-                    if ui.small_button("Open folder").clicked() {
-                        crate::export::reveal(&app.proj.path(&sp.dir));
-                    }
-                    if ui.small_button("Go there").on_hover_text("the stage to where it was taken (the spot on the same place)").clicked() {
-                        app.link.send(json!({"cmd": "goto", "x": sp.stage_um[0], "y": sp.stage_um[1], "z": sp.stage_um[2]}));
-                    }
-                    if ui.small_button("Forget").on_hover_text("off the list (its folder stays)").clicked() {
-                        app.proj.sample_mut().spectra.remove(k);
-                        app.raman_sel = None;
-                        changed = true;
-                    }
-                });
-                let mut c = app.proj.sample().spectra[k].comment.clone();
-                if ui.add(egui::TextEdit::singleline(&mut c).hint_text("note on this spectrum (into the lab journal)").desired_width(f32::INFINITY)).changed() {
-                    app.proj.sample_mut().spectra[k].comment = c;
-                    changed = true;
-                }
-            }
-        }
-    });
-    if changed {
-        app.dirty = true;
-    }
-    if !open {
-        app.raman_open = false;
     }
 }

@@ -39,8 +39,6 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("E307", "controller", "Serial port error", "Replug the USB; check the port in Device Manager"),
     ("E308", "controller", "Laser blocked on the server (started with --no-laser)", "Start mc-server without --no-laser"),
     ("E309", "controller", "Laser power above the maximum", "Ask for no more than the maximum the controller reports"),
-    ("E310", "controller", "Spectrum settings out of range", "Integration 1..60000 ms, average 1..100"),
-    ("E311", "controller", "The spectrometer gave no data", "Repeat; check the controller USB; close the Optosky software"),
     // camera
     ("E500", "camera", "Camera not available", "Wait a few seconds after start; see the CAM lines in the server log"),
     ("E501", "camera", "No camera found", "Plug the camera into USB 3; check it in MindVision's demo program"),
