@@ -813,9 +813,27 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Backlash approach, um");
             changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.back_um).range(0.0..=500.0)).changed();
             ui.end_row();
+            ui.label("Stacked quality scans");
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut app.proj.scan.stack_on, "on").on_hover_text("the whole area once at each height, then each place's layers merged (everything sharp) and the relief measured for the lab journal's 3D view; autofocus is off for them").changed();
+                ui.add_enabled_ui(app.proj.scan.stack_on, |ui| {
+                    changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.stack_layers).range(2..=41)).changed();
+                    ui.label("layers,");
+                    changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.stack_step_um).speed(0.1).range(0.1..=50.0)).changed();
+                    ui.label("um apart");
+                    let dof = crate::focus::dof_um(&app.proj.optics().objective);
+                    ui.label(RichText::new(format!("(depth {:.1} um around the start z; depth of field {:.1} um: a step of about {:.1})", (app.proj.scan.stack_layers.max(2) - 1) as f64 * app.proj.scan.stack_step_um, dof, dof / 2.0)).weak().size(11.0));
+                });
+            });
+            ui.end_row();
+            if app.proj.scan.stack_on {
+                ui.label("");
+                ui.label(RichText::new(format!("⚠ Very slow: every place is taken {} times, a quality scan takes about {}x as long (and as much disk while it runs). Autofocus is off for stacked scans.", app.proj.scan.stack_layers.max(2), app.proj.scan.stack_layers.max(2))).color(Color32::from_rgb(250, 200, 60)));
+                ui.end_row();
+            }
             ui.label("Autofocus while scanning");
             ui.horizontal(|ui| {
-                let word = if app.proj.scan.autofocus { "on" } else { "off" };
+                let word = if app.proj.scan.autofocus { if app.proj.scan.stack_on { "on (quick scans; off while quality scans are Stacked)" } else { "on" } } else { "off" };
                 changed |= ui
                     .checkbox(&mut app.proj.scan.autofocus, word)
                     .on_hover_text("off: every frame at the z the scan began at, nothing searched or followed")

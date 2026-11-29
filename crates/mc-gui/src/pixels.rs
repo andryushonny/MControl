@@ -170,6 +170,7 @@ impl Rgb {
 }
 
 /// Sensor pixels of a full frame: (width, height, bits, values as u16).
+#[derive(Clone)]
 pub struct Sensor {
     pub w: usize,
     pub h: usize,

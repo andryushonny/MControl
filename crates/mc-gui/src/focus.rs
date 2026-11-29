@@ -1,16 +1,13 @@
 //! Focus during scans. Every frame gets a sharpness: Tenengrad, the squared Sobel gradient of the
 //! full-resolution green plane above the noise, averaged over the quarter of the frame with most detail
 //! (crosses, numbers, flake edges), over the squared mean brightness (light and exposure do not change it).
-//! Three ways to focus (Settings, with Autofocus on):
+//! Two ways to focus (Settings, with Autofocus on; off while quality scans are Stacked, see scan.rs):
 //!  * Fast: only a frame clearly less sharp than the last sharp ones is looked for, by climbing in z
 //!    (+-1, 2, 4, 8, 16 depths of field, then halving the step); the peak from a parabola through the best
 //!    three.
 //!  * Precise: besides, every few frames and whenever sharpness drops a little, 5 frames half a depth of
 //!    field apart around the expected z, from the top down; the peak from a parabola through ln(sharpness)
 //!    (a Gaussian), and the frame taken there coming from below (no backlash in z).
-//!  * Stacked: Precise, and 3 frames (the peak and half a depth of field either side) merged: each 2x2
-//!    Bayer cell from the frame sharpest there, so everything is sharp even where the relief is deeper
-//!    than the depth of field.
 //! Every frame's x, y, z and sharpness are kept (focus.csv by the scan, surface.csv for the project):
 //! the surface of the sample. The next frame starts from the plane through the points so far.
 
@@ -27,24 +24,22 @@ use std::sync::Arc;
 pub enum Mode {
     Fast,
     #[default]
+    #[serde(alias = "Stacked")]
     Precise,
-    Stacked,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Fast, Mode::Precise, Mode::Stacked];
+    pub const ALL: [Mode; 2] = [Mode::Fast, Mode::Precise];
     pub fn name(&self) -> &'static str {
         match self {
             Mode::Fast => "Fast",
             Mode::Precise => "Precise",
-            Mode::Stacked => "Stacked",
         }
     }
     pub fn help(&self) -> &'static str {
         match self {
             Mode::Fast => "only clearly blurred frames are refocused, by climbing in z: hardly slower than no autofocus",
             Mode::Precise => "every few frames and whenever sharpness drops: 5 frames around the expected z, the peak fitted to a tenth of the depth of field; about 1 s more per refocus",
-            Mode::Stacked => "Precise, and 3 frames per place merged so everything is sharp even on a relief deeper than the depth of field; scans about 3 times longer",
         }
     }
 }
@@ -68,7 +63,7 @@ pub fn dof_um(objective: &str) -> f64 {
 
 /// The green plane at full resolution (Bayer: the green pixels as they are, the others the mean of their 4
 /// green neighbours; anything else: as it is).
-fn green(s: &Sensor) -> Vec<f32> {
+pub fn green(s: &Sensor) -> Vec<f32> {
     let (w, h) = (s.w, s.h);
     let bayer = s.fmt.starts_with("bayer");
     // green where x + y is odd for RGGB / BGGR, even for GRBG / GBRG
@@ -161,7 +156,7 @@ fn peak(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<f64> {
 
 /// Frames of one place at different z merged: each 2x2 cell from the frame where the green detail round it
 /// (a 17 px box) is largest.
-fn stack(frames: &[&Sensor]) -> Sensor {
+pub fn stack(frames: &[&Sensor]) -> Sensor {
     let (w, h) = (frames[0].w, frames[0].h);
     let r = 8usize;
     let maps: Vec<Vec<f32>> = frames.iter().map(|f| {
@@ -512,30 +507,12 @@ impl Focus {
             // nothing better found: the frame where it was (taken again if the stage moved away)
             samples.iter().position(|q| (q.0 - z_guess).abs() < 1e-9).unwrap_or(0)
         };
-        let (zk, mut shk, mut frame, mut sensor) = samples.swap_remove(k);
+        let (_zk, mut shk, mut frame, mut sensor) = samples.swap_remove(k);
         if !good && probes > 0 {
             let (f, s, sh) = self.take(link, x, y, z_guess)?;
             frame = f;
             sensor = s;
             shk = sh;
-        }
-        // Stacked: half a depth of field either side, merged
-        if self.s.on && self.s.mode == Mode::Stacked && good && !stop() {
-            let mut others = vec![];
-            for z in [zk - dof / 2.0, zk + dof / 2.0] {
-                if self.ok(z) {
-                    let (_, s, _) = self.take(link, x, y, z)?;
-                    probes += 1;
-                    others.push(s);
-                }
-            }
-            // back to the peak (the frame's metadata says so)
-            if !others.is_empty() {
-                let mut all: Vec<&Sensor> = vec![&sensor];
-                all.extend(others.iter());
-                sensor = stack(&all);
-                shk = sharpness(&sensor);
-            }
         }
         if good {
             self.recent.push_back(shk);

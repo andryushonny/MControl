@@ -1,6 +1,7 @@
 //! Scanning a selection: the plan (frame positions on the motor step grid, every frame approached from the
 //! same side), taking the frames through mc-server, saving them, and stitching them with MStitch.
 
+use crate::pixels::Sensor;
 use crate::geom::{snap_step, Affine, Optics, Rect, P2};
 use crate::link::Link;
 use crate::pixels::{self, Rgb};
@@ -158,6 +159,9 @@ pub struct Settings {
     pub anchors: Vec<P2>,
     /// how far around each place MStitch looks for the cross (um)
     pub anchor_radius_um: f64,
+    /// Stacked: (layers, step um): the whole area scanned once at each height, then each place's layers merged
+    /// (every part from the layer where it is sharpest) and its relief measured; autofocus is off
+    pub stack: Option<(usize, f64)>,
 }
 
 /// Scan `rect` into `frames_dir`, then stitch into `map_dir`. Runs on its own thread.
@@ -166,7 +170,7 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
         Some(v) => plan_variant(&rect, &s.optics, v, s.step_um),
         None => plan(&rect, &s.optics, s.overlap, s.step_um),
     };
-    let total = rows.iter().map(|r| r.len()).sum();
+    let total = rows.iter().map(|r| r.len()).sum::<usize>() * s.stack.map(|x| x.0.max(1)).unwrap_or(1);
     let job = Arc::new(Mutex::new(Job {
         selection,
         mode,
@@ -246,6 +250,9 @@ pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, ma
 
 fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if let Some((layers, step)) = s.stack {
+        return run_stacked(link, job, rows, s, dir, layers.max(2), step.max(0.05));
+    }
     let scan_dir = dir.parent().unwrap_or(dir);
     let tag = scan_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut focus = crate::focus::Focus::new(crate::focus::Settings { settle_ms: s.settle_ms, ..s.focus.clone() }, scan_dir, s.surface.clone(), &tag);
@@ -309,6 +316,190 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
         let _ = link.call(json!({"cmd": "end"}));
         r?;
     }
+    Ok(())
+}
+
+/// A sensor frame kept on disk between passes: a small JSON line (size, bits, Bayer order), then the values.
+fn keep(sn: &Sensor, meta: &Value, path: &Path) -> Result<(), String> {
+    let head = json!({"w": sn.w, "h": sn.h, "bits": sn.bits, "fmt": sn.fmt, "meta": meta}).to_string();
+    let mut out = Vec::with_capacity(head.len() + 1 + sn.v.len() * 2);
+    out.extend_from_slice(head.as_bytes());
+    out.push(b'\n');
+    for v in &sn.v {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn kept(path: &Path) -> Result<(Sensor, Value), String> {
+    let d = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let n = d.iter().position(|&b| b == b'\n').ok_or("bad frame file")?;
+    let h: Value = serde_json::from_slice(&d[..n]).map_err(|e| e.to_string())?;
+    let v: Vec<u16> = d[n + 1..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Ok((Sensor { w: h["w"].as_u64().unwrap_or(0) as usize, h: h["h"].as_u64().unwrap_or(0) as usize, bits: h["bits"].as_u64().unwrap_or(8) as u32, fmt: h["fmt"].as_str().unwrap_or("").into(), v }, h["meta"].clone()))
+}
+
+/// A frame moved by whole 2x2 cells (the Bayer pattern kept); the edge pixels repeat.
+fn shifted(sn: &Sensor, dx: i64, dy: i64) -> Sensor {
+    if dx == 0 && dy == 0 {
+        return sn.clone();
+    }
+    let (w, h) = (sn.w as i64, sn.h as i64);
+    let mut v = vec![0u16; sn.v.len()];
+    for y in 0..h {
+        // keep the parity: clamp to the nearest pixel of the same colour
+        let mut sy = y - dy;
+        while sy < 0 { sy += 2; }
+        while sy >= h { sy -= 2; }
+        for x in 0..w {
+            let mut sx = x - dx;
+            while sx < 0 { sx += 2; }
+            while sx >= w { sx -= 2; }
+            v[(y * w + x) as usize] = sn.v[(sy * w + sx) as usize];
+        }
+    }
+    Sensor { w: sn.w, h: sn.h, bits: sn.bits, fmt: sn.fmt.clone(), v }
+}
+
+/// Stacked quality scan: the whole area once at each height (from the lowest up, z the same through a
+/// pass, no autofocus), then for each place its layers lined up (the stage does not come back to the
+/// same micron), merged cell by cell from the sharpest layer, and the relief measured: in blocks of 32 px,
+/// the height where the block is sharpest (a Gaussian through the best three layers). relief.csv: x, y, z
+/// and how clear the peak was, for the lab journal's 3D view.
+fn run_stacked(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path, layers: usize, step: f64) -> Result<(), String> {
+    let scan_dir = dir.parent().unwrap_or(dir).to_path_buf();
+    let tmp = scan_dir.join("layers");
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let z0 = link.stage_pos().map(|p| p[2]).unwrap_or(0.0);
+    let zs: Vec<f64> = (0..layers).map(|k| z0 + (k as f64 - (layers - 1) as f64 / 2.0) * step).collect();
+    job.lock().unwrap().log.push(format!("stacked: {layers} layers {step} um apart, z {:.1} .. {:.1} um", zs[0], zs[layers - 1]));
+    let mid = layers / 2;
+    for (k, &z) in zs.iter().enumerate() {
+        for (j, row) in rows.iter().enumerate() {
+            link.call(json!({"cmd": "begin"}))?;
+            let r = (|| -> Result<(), String> {
+                let back_y = if j == 0 { s.back_um } else { 0.0 };
+                link.call(json!({"cmd": "goto", "x": row[0][0] - s.back_um, "y": row[0][1] - back_y, "z": z}))?;
+                for (i, p) in row.iter().enumerate() {
+                    if job.lock().unwrap().stop {
+                        return Err("stopped".into());
+                    }
+                    while job.lock().unwrap().pause && !job.lock().unwrap().stop {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    let f = link.snap(json!({"x": p[0], "y": p[1], "z": z, "settle_ms": s.settle_ms}))?;
+                    let sn = crate::pixels::unpack(&f.meta, &f.data)?;
+                    keep(&sn, &f.meta, &tmp.join(format!("L{k:02}_r{j:03}_c{i:03}.raw")))?;
+                    let mut jb = job.lock().unwrap();
+                    jb.done += 1;
+                    if k == mid {
+                        let mut thumb = sn.rgb(4);
+                        thumb.balance(s.wb);
+                        let xyz = f.xyz();
+                        jb.thumbs.push(([xyz[0], xyz[1]], Arc::new(thumb), 8.0));
+                    }
+                }
+                Ok(())
+            })();
+            let _ = link.call(json!({"cmd": "end"}));
+            r?;
+        }
+        job.lock().unwrap().log.push(format!("layer {} of {layers} done (z {z:.1} um)", k + 1));
+    }
+    // each place: layers lined up on the middle one, merged, its relief measured
+    let mut relief = String::from("x_um,y_um,z_um,clarity\n");
+    let m = s.optics.m;
+    let det = m[0] * m[3] - m[1] * m[2];
+    for (j, row) in rows.iter().enumerate() {
+        for (i, p) in row.iter().enumerate() {
+            let mut frames = vec![];
+            let mut meta0 = Value::Null;
+            for k in 0..layers {
+                let (sn, meta) = kept(&tmp.join(format!("L{k:02}_r{j:03}_c{i:03}.raw")))?;
+                if k == mid {
+                    meta0 = meta;
+                }
+                frames.push(sn);
+            }
+            let (gm, w2, h2) = frames[mid].grey2();
+            for k in 0..layers {
+                if k == mid {
+                    continue;
+                }
+                let (g, _, _) = frames[k].grey2();
+                if let Some(d) = crate::calib::frame_shift(&gm, &g, w2, h2) {
+                    // half-resolution pixels -> whole 2x2 cells of the sensor
+                    let (dx, dy) = (-(d[0].round() as i64) * 2, -(d[1].round() as i64) * 2);
+                    if dx.abs() < frames[k].w as i64 / 4 && dy.abs() < frames[k].h as i64 / 4 {
+                        frames[k] = shifted(&frames[k], dx, dy);
+                    }
+                }
+            }
+            let refs: Vec<&Sensor> = frames.iter().collect();
+            let merged = crate::focus::stack(&refs);
+            // the relief: per 32 px block, the layer where it is sharpest
+            let gs: Vec<Vec<f32>> = frames.iter().map(crate::focus::green).collect();
+            let (w, h) = (merged.w, merged.h);
+            let b = 32usize;
+            let centre = meta0["xyz_um"].as_array().map(|a| [a[0].as_f64().unwrap_or(p[0]), a[1].as_f64().unwrap_or(p[1])]).unwrap_or(*p);
+            for by in 0..h / b {
+                for bx in 0..w / b {
+                    let e: Vec<f64> = gs.iter().map(|g| {
+                        let mut acc = 0f64;
+                        for y in by * b + 1..(by + 1) * b - 1 {
+                            for x in bx * b + 1..(bx + 1) * b - 1 {
+                                let q = y * w + x;
+                                let l = 4.0 * g[q] - g[q - 1] - g[q + 1] - g[q - w] - g[q + w];
+                                acc += (l * l) as f64;
+                            }
+                        }
+                        acc
+                    }).collect();
+                    let (kb, &eb) = e.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).unwrap();
+                    let mean = e.iter().sum::<f64>() / e.len() as f64;
+                    let clarity = if mean > 0.0 { eb / mean } else { 0.0 };
+                    if clarity < 1.3 {
+                        continue; // plain: no height to tell
+                    }
+                    let mut z = zs[kb];
+                    if kb > 0 && kb + 1 < layers {
+                        let (la, lb, lc) = (e[kb - 1].max(1e-9).ln(), eb.max(1e-9).ln(), e[kb + 1].max(1e-9).ln());
+                        let d = la - 2.0 * lb + lc;
+                        if d < 0.0 {
+                            z += (0.5 * (la - lc) / d).clamp(-1.0, 1.0) * step;
+                        }
+                    }
+                    // the block's place on the stage: px = m um
+                    let (px, py) = ((bx * b + b / 2) as f64 - w as f64 / 2.0, (by * b + b / 2) as f64 - h as f64 / 2.0);
+                    let (ux, uy) = if det.abs() > 1e-12 { ((m[3] * px - m[1] * py) / det, (-m[2] * px + m[0] * py) / det) } else { (0.0, 0.0) };
+                    relief += &format!("{:.2},{:.2},{:.3},{:.2}\n", centre[0] + ux, centre[1] + uy, z, clarity);
+                }
+            }
+            // as any frame: flat field, distortion out, saved for MStitch
+            let mut raw = merged;
+            let flat = s.optics.flat.as_ref().is_some_and(|fl| fl.apply(&mut raw, s.optics.flat_strength as f32));
+            let sensor = raw.undistorted_scaled(&s.optics, 1.0);
+            let mut meta = meta0.clone();
+            if flat {
+                meta["flat_corrected"] = json!(true);
+            }
+            meta["row"] = json!(j);
+            meta["col"] = json!(i);
+            meta["plan_um"] = json!(p);
+            meta["stacked"] = json!({"layers": layers, "step_um": step});
+            if s.optics.distorted() {
+                meta["undistorted_k"] = json!(s.optics.k);
+                meta["undistorted_zoom"] = json!(s.optics.zoom());
+            }
+            sensor.save(&meta, &dir.join(format!("r{j:03}_c{i:03}"))).map_err(|e| e.to_string())?;
+            for k in 0..layers {
+                let _ = std::fs::remove_file(tmp.join(format!("L{k:02}_r{j:03}_c{i:03}.raw")));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&tmp);
+    std::fs::write(scan_dir.join("relief.csv"), relief).map_err(|e| e.to_string())?;
+    let _ = std::fs::write(scan_dir.join("stacked.json"), json!({"layers": layers, "step_um": step, "z_um": zs}).to_string());
     Ok(())
 }
 
@@ -509,7 +700,7 @@ mod e2e {
         let id = proj.add_selection(rect);
         let mut result: Option<(Rgb, Affine, f64, Vec<Cross>)> = None;
         for mode in [Mode::Quick, Mode::Quality] {
-            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0, stack: None };
             let base = out.join("scans").join(mode.name());
             let t1 = Instant::now();
             let job = start(link.clone(), id, mode, rect, s, base.join("frames"), base.join("map"));
@@ -673,7 +864,7 @@ mod e2e_lens {
             let id = proj.add_selection(*r);
             let mut ok = None;
             for attempt in 0..4 {
-                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings { on: false, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: crate::focus::Mode::Precise, dof_um: 9.0 }, surface: None, anchors: vec![], anchor_radius_um: 10.0, stack: None };
                 let base = out.join(format!("scans/s{n}_{attempt}"));
                 let job = start(link.clone(), id, Mode::Quick, *r, s, base.join("frames"), base.join("map"));
                 match wait_scan(&job) {
@@ -764,7 +955,7 @@ mod e2e_focus {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let optics = Optics::guess("sim", 0.22, [1296, 972]);
         let rect = Rect::from_corners([0.0, 0.0], [600.0, 400.0], 5.556);
-        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, Ok("Stacked") => crate::focus::Mode::Stacked, _ => crate::focus::Mode::Precise }, dof_um: 9.0 }, surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0 };
+        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings { on: true, drop: 0.7, max_um: 100.0, settle_ms: 0.0, window_um: 0.0, mode: match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, dof_um: 9.0 }, surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0, stack: None };
         let job = start(link.clone(), 1, Mode::Quick, rect, s, out.join("scan/frames"), out.join("scan/map"));
         loop {
             let j = job.lock().unwrap();

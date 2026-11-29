@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.34
+- Stacked quality scans (Settings, off by default): the whole area once at each of N heights a step apart (around the start z, from the lowest up), then each place's layers lined up and merged so everything is sharp, and the relief measured into relief.csv. Layers and step are set in Settings; a yellow warning says how much longer it takes. Autofocus is off for stacked scans (it stays for quick scans).
+- Stacked is no longer an autofocus mode (Fast / Precise); a saved Stacked reads as Precise.
+- Lab journal: the 3D surface and heat map are drawn only from Stacked scans' relief, not from the autofocus z.
+
 ## 0.6.33
 - Queue: Pause stops the scan running between two frames (the stage stays) and holds the queue, Resume goes on from there; Stop; drag a row by its handle to reorder; icons drawn by the program (no icon font needed).
 - The queue is kept in the project (project.json): after closing or a crash it is back at the next start, and a scan cut short is put back at the top, paused. The view and the arrows are kept per project too.

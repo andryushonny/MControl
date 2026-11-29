@@ -938,8 +938,9 @@ impl App {
             step_um: self.proj.step_um,
             mstitch: self.proj.scan.mstitch.clone(),
             wb: self.proj.wb,
-            focus: focus::Settings { on: self.proj.scan.autofocus, drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective) },
+            focus: focus::Settings { on: self.proj.scan.autofocus && !(mode == project::Mode::Quality && self.proj.scan.stack_on), drop: self.proj.scan.focus_drop, max_um: self.proj.scan.focus_max_um, settle_ms: 0.0, window_um: self.proj.scan.focus_window_um, mode: self.proj.scan.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective) },
             surface: Some(self.proj.path("surface.csv")),
+            stack: (mode == project::Mode::Quality && self.proj.scan.stack_on).then_some((self.proj.scan.stack_layers.max(2), self.proj.scan.stack_step_um)),
             anchors: self.anchors_for(sel),
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
         }
@@ -1331,6 +1332,8 @@ impl App {
         }
         let objective = self.proj.optics_of(&sel).objective.clone();
         let rounds = if mode == project::Mode::Quality { self.proj.scan.quality_rounds.max(1) } else { 1 };
+        // Stacked: every place taken once per layer (for the time it takes)
+        let n = if mode == project::Mode::Quality && self.proj.scan.stack_on { n * self.proj.scan.stack_layers.max(2) } else { n };
         if rounds == 1 {
             self.queue.push(Task { selection: id, mode, objective, frames: n, round: None });
         } else {

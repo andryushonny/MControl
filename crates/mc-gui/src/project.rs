@@ -241,6 +241,13 @@ pub struct ScanSettings {
     /// how focus is found: Fast, Precise, Stacked
     #[serde(default)]
     pub focus_mode: crate::focus::Mode,
+    /// quality scans Stacked: the area at `stack_layers` heights `stack_step_um` apart, merged; autofocus off
+    #[serde(default)]
+    pub stack_on: bool,
+    #[serde(default = "stack_layers")]
+    pub stack_layers: usize,
+    #[serde(default = "stack_step")]
+    pub stack_step_um: f64,
     /// a lab journal (PDF + Markdown) with every export
     #[serde(default = "yes")]
     pub journal: bool,
@@ -268,7 +275,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, stack_on: false, stack_layers: 5, stack_step_um: 3.0, focus_max_um: 100.0, z_step_um: 5.0 }
     }
 }
 
@@ -476,6 +483,12 @@ fn zscale_dz() -> f64 {
 
 fn export_transparency() -> u8 {
     70
+}
+fn stack_layers() -> usize {
+    5
+}
+fn stack_step() -> f64 {
+    3.0
 }
 fn export_pad() -> f64 {
     20.0

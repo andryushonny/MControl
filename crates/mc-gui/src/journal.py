@@ -118,6 +118,9 @@ for s in smp.get("selections", []):
         mp = os.path.join(PROJ, sc["map"]) if sc.get("map") else None
         e["summary"] = load(os.path.join(mp, "summary.json"), {}) if mp else {}
         e["focus"] = rows(os.path.join(scan_dir, "focus.csv")) if scan_dir else []
+        # the relief only from Stacked scans (autofocus z is too coarse for a 3D view)
+        e["relief"] = rows(os.path.join(scan_dir, "relief.csv")) if scan_dir else []
+        e["stacked"] = load(os.path.join(scan_dir, "stacked.json"), {}) if scan_dir else {}
         e["objects"] = rows(os.path.join(mp, "objects.csv")) if mp else []
         e["map"] = mp
         e["t"] = when(e["summary"].get("when", "")) or when(sc.get("when", "")) or dt.datetime.min
@@ -151,8 +154,8 @@ def thumb(e, n):
 
 
 def surface(e, n):
-    """The sample's surface as the autofocus found it: z of every frame, in 3D."""
-    pts = [(float(r["x_um"]), float(r["y_um"]), float(r["z_um"])) for r in e["focus"] if r.get("z_um")]
+    """The relief a Stacked scan measured: per block, the height where it is sharpest, in 3D and as a heat map."""
+    pts = [(float(r["x_um"]), float(r["y_um"]), float(r["z_um"])) for r in e.get("relief", []) if r.get("z_um")]
     if len(pts) < 4:
         return None
     a = np.array(pts)
@@ -174,7 +177,7 @@ def surface(e, n):
 
     for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
         axis.set_major_locator(MaxNLocator(4))
-    ax.set_title("surface (z of each frame)")
+    ax.set_title("relief (Stacked scan)")
     ax2 = fig.add_subplot(1, 2, 2)
     sc = ax2.scatter(x, y, c=z, cmap="viridis", s=14)
     ax2.set_aspect("equal", adjustable="datalim")
@@ -377,7 +380,8 @@ for kind, t, x in story:
         blocks.append(("img", (p, f"map {n}: {s.get('name')}")))
     p = surface(e, n)
     if p:
-        blocks.append(("img", (p, f"surface {n}")))
+        st = e.get("stacked") or {}
+        blocks.append(("img", (p, f"relief {n}" + (f": {st.get('layers')} layers {st.get('step_um')} um apart" if st else ""))))
     ob = objects_of(e)
     if ob:
         big = sorted(ob, key=lambda o: -max(o["w"], o["h"]))[:8]
