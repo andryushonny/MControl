@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.44
+- Quick is one round of quality: the same overlap (one Overlap setting now) and the same stitching (MStitch quality); quality is several rounds.
+- No more Stitch again: done by itself. Crosses marked or moved (3 s after the last change, nothing scanning): every map with crosses inside is stitched again pinned to them. MStitch updated: the scans whose stitching failed are stitched again.
+- Align by itself: a new map, or one moved by hand (Move, then Enter), goes onto the lattice once nothing is stitching, so the maps lie on each other and on the live camera picture.
+
 ## 0.6.43
 - The Focus pts tool is called Points.
 

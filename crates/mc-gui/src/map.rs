@@ -137,7 +137,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // frames this rectangle takes with the objective on the microscope: over the quick limit it is refused
             let count = |r: &Rect| {
                 let o = app.proj.optics();
-                (scan::frames(r, o, app.proj.scan.overlap_quick, app.proj.step_um), scan::frames(r, o, app.proj.scan.overlap_quality, app.proj.step_um))
+                (scan::frames(r, o, app.proj.scan.overlap_quality, app.proj.step_um), scan::frames(r, o, app.proj.scan.overlap_quality, app.proj.step_um))
             };
             if let (Some(a), Some(h)) = (app.anchor, hover) {
                 let r = Rect::from_corners(a, h, app.proj.step_um);
@@ -255,7 +255,8 @@ fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     if let Some(id) = app.nudging {
         if app.keys.pressed(ui, Act::Done) || app.keys.pressed(ui, Act::Cancel) {
             app.nudging = None;
-            app.message = "map moved; Align maps to the lattice refines it".into();
+            app.message = "map moved; aligning it to the crosses".into();
+            app.auto_align = true;
             return;
         }
         // one pixel as seen: a map pixel, or a screen pixel when zoomed out (a map pixel is then too small to see)

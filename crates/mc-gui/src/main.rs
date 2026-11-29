@@ -163,6 +163,12 @@ pub struct App {
     pub focusing: Option<Arc<Mutex<Option<Result<(f64, f64, usize), String>>>>>,
     /// the selection whose map the arrows move by hand (Move map)
     pub nudging: Option<u32>,
+    /// the crosses as marked when last looked at, and since when they stand so: marked or moved, every map
+    /// near them is stitched again pinned to them (a short wait first: the operator may be marking more)
+    auto_crosses: Option<String>,
+    auto_since: Option<std::time::Instant>,
+    /// maps came (or moved): Align them onto the lattice once nothing is stitching
+    pub auto_align: bool,
     /// when the work was last told to the server (for its web page), and when the last scan ended
     pub told: Instant,
     pub finished: Option<String>,
@@ -293,6 +299,9 @@ impl App {
             label_edits: HashMap::new(),
             focusing: None,
             nudging: None,
+            auto_crosses: None,
+            auto_since: None,
+            auto_align: false,
             told: Instant::now(),
             finished: None,
             keys: keys::Keys::load(stored("keys")),
@@ -933,6 +942,8 @@ impl App {
                 }
                 let fresh = entry.map.is_some();
                 s.scans.push(entry);
+                // a new map: onto the lattice by itself
+                self.auto_align |= fresh;
                 // a new map goes on top: drawn over the older ones (and first in the list, the export's top layer)
                 if fresh {
                     for smp in self.proj.samples.iter_mut() {
@@ -955,7 +966,7 @@ impl App {
         scan::Settings {
             variant: None,
             optics: self.proj.optics_of(&sel).clone(),
-            overlap: if mode == project::Mode::Quick { self.proj.scan.overlap_quick } else { self.proj.scan.overlap_quality },
+            overlap: { let _ = mode; self.proj.scan.overlap_quality },
             settle_ms: self.proj.scan.settle_ms,
             back_um: self.proj.scan.back_um,
             step_um: self.proj.step_um,
@@ -1061,7 +1072,11 @@ impl App {
                         self.proj.scan.mstitch = cmd;
                         self.changed();
                     }
+                    let fresh = what.contains("updated") || what.contains("installed");
                     self.mstitch_note = what;
+                    if fresh {
+                        self.restitch_failed();
+                    }
                 }
                 Err(e) => {
                     self.mstitch_note = format!("MStitch could not be set up: {e}");
@@ -1148,6 +1163,69 @@ impl App {
     }
 
     /// The last scan's frames of this selection stitched again into a new map (nothing scanned).
+    /// What the operator might forget, done by itself: crosses marked or moved -> the maps near them stitched
+    /// again pinned to them; maps new or moved by hand -> aligned onto the lattice when nothing is stitching.
+    fn auto_work(&mut self) {
+        let sig = format!("{:?}", self.proj.sample().crosses.iter().map(|c| (c.at, c.label)).collect::<Vec<_>>());
+        match &self.auto_crosses {
+            None => self.auto_crosses = Some(sig),
+            Some(old) if *old != sig => {
+                self.auto_crosses = Some(sig);
+                self.auto_since = Some(std::time::Instant::now());
+            }
+            _ => {}
+        }
+        let (mut scanning, mut working) = (false, std::collections::HashSet::new());
+        for j in &self.jobs {
+            let j = j.lock().unwrap();
+            scanning |= j.phase == scan::Phase::Scanning;
+            if !matches!(j.phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped) {
+                working.insert(j.selection);
+            }
+        }
+        // crosses settled for 3 s, nothing scanning (the stage, the camera are the scan's), the Lattice tool may
+        // still be open: the maps with crosses inside stitched again
+        if let Some(t) = self.auto_since {
+            if t.elapsed().as_secs_f64() > 3.0 && !scanning && self.proj.sample().lattice.is_some() {
+                self.auto_since = None;
+                let sels = self.proj.sample().selections.clone();
+                let mut n = 0;
+                for s in &sels {
+                    if working.contains(&s.id) || !s.scans.iter().any(|sc| !sc.frames.is_empty()) || self.anchors_for(s).is_empty() {
+                        continue;
+                    }
+                    self.restitch(s.id);
+                    n += 1;
+                }
+                if n > 0 {
+                    self.message = format!("crosses changed: {n} map(s) stitched again pinned to them, then aligned");
+                    self.act("restitch on crosses", json!({"maps": n}));
+                }
+            }
+        }
+        if self.auto_align && working.is_empty() && self.nudging.is_none() && self.auto_since.is_none() {
+            self.auto_align = false;
+            if self.proj.sample().lattice.is_some() && self.proj.sample().selections.iter().any(|s| self.map_of(s).is_some()) {
+                let keep = self.message.clone();
+                self.align_all();
+                // the Align report kept short, after what was said before
+                let rep = std::mem::take(&mut self.message);
+                self.message = if keep.is_empty() { format!("aligned by itself. {rep}") } else { format!("{keep}; aligned by itself. {rep}") };
+            }
+        }
+    }
+
+    /// The scans whose stitching failed, stitched again (a newer MStitch came).
+    pub fn restitch_failed(&mut self) {
+        let ids: Vec<u32> = self.proj.sample().selections.iter().filter(|s| s.scans.last().is_some_and(|sc| sc.map.is_none() && !sc.frames.is_empty())).map(|s| s.id).collect();
+        for id in &ids {
+            self.restitch(*id);
+        }
+        if !ids.is_empty() {
+            self.message = format!("{}: {} failed map(s) stitched again", self.mstitch_note, ids.len());
+        }
+    }
+
     pub fn restitch(&mut self, id: u32) {
         let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { return };
         let Some(sc) = sel.scans.iter().rev().find(|sc| !sc.frames.is_empty()).cloned() else { return };
@@ -1337,7 +1415,7 @@ impl App {
 
     /// Frames a scan of this selection takes, with its objective.
     pub fn frames_for(&self, s: &project::Selection, mode: project::Mode) -> usize {
-        let overlap = if mode == project::Mode::Quick { self.proj.scan.overlap_quick } else { self.proj.scan.overlap_quality };
+        let overlap = { let _ = mode; self.proj.scan.overlap_quality };
         scan::frames(&s.rect, self.proj.optics_of(s), overlap, self.proj.step_um)
     }
 
@@ -1718,6 +1796,7 @@ impl eframe::App for App {
         self.poll_corner();
         self.check_hand();
         self.poll_mstitch();
+        self.auto_work();
         if let Some(a) = self.link.state.lock().unwrap().alert.take() {
             self.message = a;
         }

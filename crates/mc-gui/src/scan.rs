@@ -365,6 +365,8 @@ fn stitch(s: &Settings, mode: Mode, frames: &Path, map: &Path, job: &Mutex<Job>)
     let all = crate::mstitch_setup::split(&s.mstitch);
     let mut parts = all.iter();
     let exe = parts.next().ok_or("MStitch command is empty (Settings)")?;
+    // quick is one quality stitch (one round), quality several rounds: both stitch the same way
+    let _ = mode;
     let mut cmd = std::process::Command::new(exe);
     // no console window popping up on Windows
     #[cfg(windows)]
@@ -372,7 +374,7 @@ fn stitch(s: &Settings, mode: Mode, frames: &Path, map: &Path, job: &Mutex<Job>)
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    cmd.args(parts).arg("stitch").arg(frames).arg("--profile").arg(&profile).arg("--mode").arg(mode.name()).arg("--out").arg(map);
+    cmd.args(parts).arg("stitch").arg(frames).arg("--profile").arg(&profile).arg("--mode").arg("quality").arg("--out").arg(map);
     let out = cmd.output().map_err(|e| format!("cannot start MStitch ({}): {e}", s.mstitch))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     job.lock().unwrap().log.extend(text.lines().map(String::from));

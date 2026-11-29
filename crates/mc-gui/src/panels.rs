@@ -336,7 +336,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         } else {
                             let why = if sc.note.is_empty() { "not stitched".to_string() } else { sc.note.clone() };
                             ui.add(egui::Label::new(RichText::new(format!("{head}, no map")).size(11.0).weak()).truncate())
-                                .on_hover_text(format!("{why}\n\nStitch again (a newer MStitch, other settings) or scan again; a selection of one frame can not be stitched: make it a little bigger"));
+                                .on_hover_text(format!("{why}\n\nstitched again by itself when MStitch is updated or crosses are marked; or scan again. A selection of one frame can not be stitched: make it a little bigger"));
                         }
                     }
                     if let Some(f) = s.fix {
@@ -392,9 +392,6 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         let moving = nudging == Some(s.id);
                         if ui.add(egui::Button::new("Move").selected(moving)).on_hover_text("move this selection's map over the others: drag it with the left button, or the arrows (1 px, Shift 10 px); Enter: done").clicked() {
                             action = Some((k, "nudge"));
-                        }
-                        if !busy && s.scans.iter().any(|sc| !sc.frames.is_empty()) && ui.button("Stitch again").on_hover_text("the last scan's frames stitched once more (a newer MStitch, other settings), no scanning").clicked() {
-                            action = Some((k, "restitch"));
                         }
                         if crate::icons::button(ui, crate::icons::Icon::Note, "Notes", Color32::from_rgb(220, 210, 150)).on_hover_text("what is in this area: flakes, crystals, contacts... (Markdown); into the lab journal").clicked() {
                             action = Some((k, "notes"));
@@ -827,10 +824,9 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Motor step, um");
             changed |= ui.add(egui::DragValue::new(&mut app.proj.step_um).speed(0.001).range(0.001..=1000.0)).changed();
             ui.end_row();
-            ui.label("Overlap quick / quality");
+            ui.label("Overlap");
             ui.horizontal(|ui| {
-                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quick, 0.05..=0.6)).changed();
-                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.6)).changed();
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.6)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality)").changed();
             });
             ui.end_row();
             ui.label("Export overlap, um");
