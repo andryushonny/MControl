@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.37
+- *Mark entity* on every selection's card: Crystal, Cross, Dirt or Other (one class per selection), shown as a coloured chip on the card and next to the selection's name on the map; kept in project.json, into the lab journal. For labelling a dataset (MaskTerial or another network).
+- Settings → *Entity classes*: add, rename (the marked selections follow), recolour or remove classes; how many selections carry each.
+
 ## 0.6.36
 - The laser is allowed on the server by default (`--no-laser`, or `no-laser = true` in mc-server.conf, blocks it; an old `allow-laser = false` still blocks it).
 - Operator program: Settings → Laser *Lock* (also *Laser locked* in the Raman window): no laser, no Raman, no Find spot from this program until unlocked, so a stray click or key burns no sample; locking switches the laser off. Kept for the next start.

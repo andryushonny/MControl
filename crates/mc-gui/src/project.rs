@@ -62,6 +62,22 @@ pub struct Selection {
     /// notes on this area (Markdown): what is in it; into the lab journal
     #[serde(default)]
     pub comment: String,
+    /// what it is, one of the project's entity classes (Crystal, Cross, Dirt, Other...): for labelling datasets
+    /// and finding things again (a list, for old projects; Mark entity keeps one)
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// A mark selections can carry: a name and its colour (Settings -> Tags).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub name: String,
+    pub color: [u8; 3],
+}
+
+pub fn default_tags() -> Vec<Tag> {
+    let t = |n: &str, c: [u8; 3]| Tag { name: n.into(), color: c };
+    vec![t("Crystal", [90, 200, 120]), t("Cross", [235, 190, 70]), t("Dirt", [150, 150, 150]), t("Other", [185, 120, 210])]
 }
 
 fn opaque() -> f32 {
@@ -301,6 +317,9 @@ pub struct Project {
     pub light_level: u32,
     #[serde(default)]
     pub laser_mw: u32,
+    /// the marks selections can carry (Settings -> Tags)
+    #[serde(default = "default_tags")]
+    pub tags: Vec<Tag>,
     /// how Raman spectra are taken (Raman window)
     #[serde(default)]
     pub raman: crate::raman::Settings,
@@ -354,6 +373,7 @@ impl Project {
             light_level: light_on(),
             laser_mw: 0,
             raman: Default::default(),
+            tags: default_tags(),
             comment: String::new(),
             queue: vec![],
             queue_paused: false,
@@ -436,6 +456,7 @@ impl Project {
             objective,
             opacity: 1.0,
             comment: String::new(),
+            tags: vec![],
         });
         id
     }

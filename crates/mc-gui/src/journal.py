@@ -324,6 +324,8 @@ for kind, t, x in story:
             f"{sc.get('n_frames')} frames in {span(sm.get('scan_s'))}, stitched in {span(sm.get('stitch_s'))}")
     if not sc.get("map"):
         line += f" (no map: {sc.get('note') or 'not stitched'})"
+    if s.get("tags"):
+        line += f"; marked: {', '.join(s['tags'])}"
     blocks.append(("p", line))
     if s["id"] not in seen_comment and s.get("comment", "").strip():
         seen_comment.add(s["id"])

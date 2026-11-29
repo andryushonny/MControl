@@ -84,7 +84,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     for s in sample.selections.iter().rev().filter(|s| s.visible) {
-        selection(&painter, &view, s, app.focus == Some(s.id));
+        selection(&painter, &view, s, app.focus == Some(s.id), &app.proj.tags);
     }
     live(app, &ctx, &painter, &view, &mut budget);
     // a corner of the substrate found: its two edges, red and blue, for the operator to say which runs left-right
@@ -352,7 +352,7 @@ pub fn outline(painter: &egui::Painter, view: &View, r: &Rect, stroke: Stroke) {
     painter.add(Shape::closed_line(pts, stroke));
 }
 
-fn selection(painter: &egui::Painter, view: &View, s: &crate::project::Selection, focused: bool) {
+fn selection(painter: &egui::Painter, view: &View, s: &crate::project::Selection, focused: bool, tags: &[crate::project::Tag]) {
     let [r, g, b] = s.color;
     let col = Color32::from_rgb(r, g, b);
     let w = if focused { 3.0 } else { 1.5 };
@@ -363,7 +363,17 @@ fn selection(painter: &egui::Painter, view: &View, s: &crate::project::Selection
     }
     // the name at the corner that is top left on the screen
     let tl = pts.iter().min_by(|a, b| (a.x + a.y).partial_cmp(&(b.x + b.y)).unwrap()).copied().unwrap();
-    painter.text(tl + egui::vec2(4.0, 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(13.0), col);
+    let r = painter.text(tl + egui::vec2(4.0, 2.0), Align2::LEFT_TOP, &s.name, FontId::proportional(13.0), col);
+    // its tags after the name, each in its colour
+    let mut x = r.right() + 6.0;
+    for name in &s.tags {
+        let c = tags.iter().find(|t| &t.name == name).map(|t| Color32::from_rgb(t.color[0], t.color[1], t.color[2])).unwrap_or(Color32::GRAY);
+        let g = painter.layout_no_wrap(name.clone(), FontId::proportional(11.0), Color32::BLACK);
+        let rr = egui::Rect::from_min_size(Pos2::new(x, r.top() + 1.0), g.size() + egui::vec2(8.0, 2.0));
+        painter.rect_filled(rr, 6.0, c);
+        painter.galley(rr.min + egui::vec2(4.0, 1.0), g, Color32::BLACK);
+        x = rr.right() + 4.0;
+    }
     // centre of mass
     let c = view.to_screen(s.rect.center());
     painter.circle_stroke(c, 4.0, Stroke::new(1.5, col));

@@ -206,6 +206,13 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// A tag as a small coloured chip: filled when the selection carries it.
+pub fn tag_chip(ui: &mut egui::Ui, t: &crate::project::Tag, on: bool) -> egui::Response {
+    let col = Color32::from_rgb(t.color[0], t.color[1], t.color[2]);
+    let text = RichText::new(&t.name).size(11.0).color(if on { Color32::BLACK } else { col });
+    ui.add(egui::Button::new(text).fill(if on { col } else { Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, col)).corner_radius(8.0).min_size(egui::vec2(0.0, 18.0)))
+}
+
 pub fn left(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::left("left").resizable(true).default_size(300.0).show(ui, |ui| {
         // samples
@@ -262,6 +269,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 let nh = app.frames_for(&sel_now, Mode::Quality);
                 let objectives: Vec<String> = app.proj.objectives.iter().map(|o| o.objective.clone()).collect();
                 let nudging = app.nudging;
+                let tags = app.proj.tags.clone();
                 let focused = app.focus == Some(app.proj.sample().selections[k].id);
                 let mut changed = false;
                 let frame = egui::Frame::group(ui.style()).fill(if focused { Color32::from_gray(48) } else { Color32::TRANSPARENT });
@@ -281,6 +289,35 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Opacity").size(11.0));
                         changed |= ui.add(egui::Slider::new(&mut s.opacity, 0.0..=1.0).show_value(true)).on_hover_text("on the map and in the exported squares").changed();
+                    });
+                    // what it is: one class from the list (Settings -> Entity classes)
+                    ui.horizontal(|ui| {
+                        let now = s.tags.first().cloned();
+                        match now.as_ref().and_then(|n| tags.iter().find(|t| &t.name == n)) {
+                            Some(t) => {
+                                tag_chip(ui, t, true);
+                            }
+                            None if now.is_some() => {
+                                ui.label(RichText::new(now.clone().unwrap_or_default()).size(11.0));
+                            }
+                            None => {}
+                        }
+                        ui.menu_button(if now.is_some() { "Mark entity..." } else { "Mark entity" }, |ui| {
+                            for t in &tags {
+                                if tag_chip(ui, t, now.as_deref() == Some(t.name.as_str())).clicked() {
+                                    s.tags = vec![t.name.clone()];
+                                    changed = true;
+                                    ui.close();
+                                }
+                            }
+                            if now.is_some() && ui.button("Unmark").clicked() {
+                                s.tags.clear();
+                                changed = true;
+                                ui.close();
+                            }
+                        })
+                        .response
+                        .on_hover_text("what lies in this selection: draw it tight round one object; for a dataset to train MaskTerial or another network");
                     });
                     let c = s.rect.center();
                     let z = s.rect.size();
@@ -815,6 +852,55 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.export_transparency).range(0..=90)).changed();
                 ui.label(RichText::new("each ticked selection is a layer of one drawing, this transparent (AutoCAD's layer transparency, changeable there): where they overlap both show; the lithography drawing lies under them").weak().size(11.0));
+            });
+            ui.end_row();
+            ui.label("Entity classes");
+            ui.vertical(|ui| {
+                let mut gone = None;
+                let n = app.proj.tags.len();
+                for k in 0..n {
+                    ui.horizontal(|ui| {
+                        let t = &mut app.proj.tags[k];
+                        changed |= ui.color_edit_button_srgb(&mut t.color).changed();
+                        let old = t.name.clone();
+                        if ui.add(egui::TextEdit::singleline(&mut t.name).desired_width(120.0)).changed() {
+                            let new = t.name.clone();
+                            // the selections that carry it follow the new name
+                            for smp in app.proj.samples.iter_mut() {
+                                for s in smp.selections.iter_mut() {
+                                    for x in s.tags.iter_mut().filter(|x| **x == old) {
+                                        *x = new.clone();
+                                    }
+                                }
+                            }
+                            changed = true;
+                        }
+                        let used: usize = app.proj.samples.iter().flat_map(|s| &s.selections).filter(|s| s.tags.contains(&app.proj.tags[k].name)).count();
+                        ui.label(RichText::new(format!("{used} marked")).weak().size(11.0));
+                        if ui.small_button("x").on_hover_text("remove this class (the selections marked with it become unmarked)").clicked() {
+                            gone = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = gone {
+                    let name = app.proj.tags.remove(k).name;
+                    for smp in app.proj.samples.iter_mut() {
+                        for s in smp.selections.iter_mut() {
+                            s.tags.retain(|x| *x != name);
+                        }
+                    }
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add class").clicked() {
+                        let n = app.proj.tags.len() + 1;
+                        let hue = (n as f32 * 0.17) % 1.0;
+                        let c = egui::ecolor::Hsva::new(hue, 0.6, 0.9, 1.0).to_srgb();
+                        app.proj.tags.push(crate::project::Tag { name: format!("Class {n}"), color: [c[0], c[1], c[2]] });
+                        changed = true;
+                    }
+                    ui.label(RichText::new("what a selection can be marked as (Mark entity on its card): to label a dataset and find things again").weak().size(11.0));
+                });
             });
             ui.end_row();
             ui.label("Lab journal");
