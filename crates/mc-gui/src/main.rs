@@ -163,6 +163,10 @@ pub struct App {
     pub focusing: Option<Arc<Mutex<Option<Result<(f64, f64, usize), String>>>>>,
     /// the selection whose map the arrows move by hand (Move map)
     pub nudging: Option<u32>,
+    /// Settings: all of them (detailed) or the everyday ones (short)
+    pub settings_full: bool,
+    /// the selection whose scans are listed to pick the one shown
+    pub scan_pick: Option<u32>,
     /// the crosses as marked when last looked at, and since when they stand so: marked or moved, every map
     /// near them is stitched again pinned to them (a short wait first: the operator may be marking more)
     auto_crosses: Option<String>,
@@ -299,6 +303,8 @@ impl App {
             label_edits: HashMap::new(),
             focusing: None,
             nudging: None,
+            settings_full: false,
+            scan_pick: None,
             auto_crosses: None,
             auto_since: None,
             auto_align: false,
@@ -553,11 +559,53 @@ impl App {
     }
 
     pub fn align_all(&mut self) {
-        let Some(l) = self.proj.sample().lattice.clone() else {
-            self.message = "mark at least 2 crosses first (Lattice tool)".into();
-            return;
-        };
         let mut report = vec![];
+        if let Some(l) = self.proj.sample().lattice.clone() {
+            self.align_lattice(&l, &mut report);
+        }
+        self.align_overlaps(&mut report);
+        self.message = if report.is_empty() { "no stitched maps to align (mark crosses, or let maps overlap)".into() } else { format!("Align: {}", report.join("; ")) };
+        if !report.is_empty() {
+            self.act("aligned", json!({"maps": report.join("; ")}));
+        }
+        self.changed();
+    }
+
+    /// Maps over the same place made to lie on each other exactly there: the oldest stays, each next is shifted
+    /// (only shifted: nothing stretched) onto the one it overlaps most, by the picture in the overlap.
+    fn align_overlaps(&mut self, report: &mut Vec<String>) {
+        let sels = self.proj.sample().selections.clone();
+        // oldest first (new maps go to the top of the list)
+        let mut placed: Vec<(u32, geom::Rect)> = vec![];
+        for s in sels.iter().rev().filter(|s| s.visible) {
+            let Some((_, pb)) = self.map_of(s) else { continue };
+            let best = placed.iter().filter_map(|(id, r)| {
+                let o = geom::Rect { x0: r.x0.max(s.rect.x0), y0: r.y0.max(s.rect.y0), x1: r.x1.min(s.rect.x1), y1: r.y1.min(s.rect.y1) };
+                (o.x1 > o.x0 && o.y1 > o.y0).then(|| (*id, o))
+            }).max_by(|a, b| (a.1.size()[0] * a.1.size()[1]).partial_cmp(&(b.1.size()[0] * b.1.size()[1])).unwrap());
+            if let Some((aid, ov)) = best {
+                let other = sels.iter().find(|x| x.id == aid).unwrap();
+                let (Some((pa_pic, pa)), Some((pb_pic, _))) = (self.map_of(other), self.map_of(s)) else { continue };
+                match align::overlap_shift(&pa_pic.pyr, &pa, &pb_pic.pyr, &pb, &ov, 20.0) {
+                    Some((t, ncc)) => {
+                        report.push(format!("{} onto {} by the overlap: moved {:.2} um (match {:.2})", s.name, other.name, geom::len(t), ncc));
+                        if let Some(x) = self.proj.selection_mut(s.id) {
+                            let tr = geom::Affine([1.0, 0.0, t[0], 0.0, 1.0, t[1]]);
+                            x.fix = Some(match x.fix {
+                                Some(f) => f.then(&tr),
+                                None => tr,
+                            });
+                        }
+                    }
+                    None => report.push(format!("{}: overlap with {} shows nothing to match, left", s.name, other.name)),
+                }
+            }
+            placed.push((s.id, s.rect));
+        }
+    }
+
+    fn align_lattice(&mut self, l: &geom::Lattice, report: &mut Vec<String>) {
+        let l = l.clone();
         let sels = self.proj.sample().selections.clone();
         // no map is the base: the lattice belongs to the sample, every map comes onto it
         let base_id: Option<u32> = None;
@@ -601,11 +649,6 @@ impl App {
                 Err(e) => report.push(format!("{}: {e}, left as stitched", s.name)),
             }
         }
-        self.message = if report.is_empty() { "no stitched maps to align".into() } else { format!("Align: {}", report.join("; ")) };
-        if !report.is_empty() {
-            self.act("aligned", json!({"maps": report.join("; ")}));
-        }
-        self.changed();
     }
 
     /// `orientation_only`: the camera's turn / mirror and scale (3 frames); else also the distortion (9 frames).
@@ -942,6 +985,10 @@ impl App {
                 }
                 let fresh = entry.map.is_some();
                 s.scans.push(entry);
+                if fresh {
+                    // the new map is the one shown
+                    s.shown = None;
+                }
                 // a new map: onto the lattice by itself
                 self.auto_align |= fresh;
                 // a new map goes on top: drawn over the older ones (and first in the list, the export's top layer)
@@ -1188,6 +1235,7 @@ impl App {
         if let Some(t) = self.auto_since {
             if t.elapsed().as_secs_f64() > 3.0 && !scanning && self.proj.sample().lattice.is_some() {
                 self.auto_since = None;
+                self.auto_align = true;
                 let sels = self.proj.sample().selections.clone();
                 let mut n = 0;
                 for s in &sels {
@@ -1205,7 +1253,7 @@ impl App {
         }
         if self.auto_align && working.is_empty() && self.nudging.is_none() && self.auto_since.is_none() {
             self.auto_align = false;
-            if self.proj.sample().lattice.is_some() && self.proj.sample().selections.iter().any(|s| self.map_of(s).is_some()) {
+            if self.proj.sample().selections.iter().filter(|s| self.map_of(s).is_some()).count() >= if self.proj.sample().lattice.is_some() { 1 } else { 2 } {
                 let keep = self.message.clone();
                 self.align_all();
                 // the Align report kept short, after what was said before
@@ -1667,6 +1715,14 @@ impl App {
     }
 
     pub fn start_export(&mut self) {
+        // nothing half done goes out: stitches finished first, then every map aligned (crosses, overlaps)
+        let stitching = self.jobs.iter().filter(|j| !matches!(j.lock().unwrap().phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped)).count();
+        if stitching > 0 || self.auto_since.is_some() {
+            self.message = format!("export waits: {} scan(s) / stitch(es) still running; press Export again when they are done", stitching.max(1));
+            return;
+        }
+        self.auto_align = false;
+        self.align_all();
         let sample = self.proj.sample().clone();
         let Some(lat) = sample.lattice.clone() else {
             self.message = "mark at least 2 crosses first (Lattice tool)".into();
@@ -1686,7 +1742,8 @@ impl App {
         // every ticked selection with a map: one layer each, all on the same lattice
         for s in sample.selections.iter().filter(|s| s.visible) {
             match self.map_of(s) {
-                Some((p, a)) => items.push((s.name.clone(), s.color, s.rect, p.pyr.clone(), a, s.opacity)),
+                // whole, not see-through: the drawing's layer transparency does that in AutoCAD
+                Some((p, a)) => items.push((s.name.clone(), s.color, s.rect, p.pyr.clone(), a, 1.0f32)),
                 None => skipped.push(match s.best_scan() {
                     // a map, not loaded yet
                     Some(_) => format!("{} (its map is still loading)", s.name),
@@ -1840,6 +1897,7 @@ impl eframe::App for App {
         panels::summary_window(self, ui.ctx());
         panels::goto_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
+        panels::scan_picker(self, ui.ctx());
         panels::objective_hint(self, ui.ctx());
         // the queue kept with the project; time in each tool
         let sig = self.queue_signature();

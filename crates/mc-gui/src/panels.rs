@@ -396,6 +396,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         if crate::icons::button(ui, crate::icons::Icon::Note, "Notes", Color32::from_rgb(220, 210, 150)).on_hover_text("what is in this area: flakes, crystals, contacts... (Markdown); into the lab journal").clicked() {
                             action = Some((k, "notes"));
                         }
+                        if ui.button("...").on_hover_text("the scans of this selection: pick the one shown on the map and exported").clicked() {
+                            action = Some((k, "scans"));
+                        }
                         if ui.button("Delete").clicked() {
                             action = Some((k, "delete"));
                         }
@@ -432,6 +435,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 }
                 "restitch" => app.restitch(id),
                 "notes" => app.notes = Some(crate::NoteTarget::Selection(id)),
+                "scans" => app.scan_pick = Some(id),
                 "base" => {
                     app.proj.sample_mut().lattice_sel = Some(id);
                     app.message = format!("{} is the base now: the lattice moves with its map, Align brings the others onto it", app.proj.sample().selections[k].name);
@@ -627,19 +631,10 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(RichText::new(format!("view turned {:.3} deg", app.proj.sample().turn_deg)).monospace().size(11.0));
             }
             ui.separator();
-            ui.label(RichText::new("Align before export: every map is moved onto the lattice by the crosses on it, so neighbouring selections meet pixel to pixel.").weak().size(11.5));
-            if ui.button("Align maps to the lattice").clicked() {
-                app.align_all();
-            }
+            ui.label(RichText::new("Maps are aligned by themselves (onto the crosses, then onto each other where they overlap): after a stitch, a Move, new crosses, and once more before every export.").weak().size(11.5));
             let n = app.proj.sample().selections.iter().filter(|s| s.fix.is_some()).count();
             if n > 0 {
                 ui.label(RichText::new(format!("{n} of {} maps aligned", app.proj.sample().selections.len())).size(11.0));
-                if ui.small_button("Undo align").clicked() {
-                    for s in app.proj.sample_mut().selections.iter_mut() {
-                        s.fix = None;
-                    }
-                    app.changed();
-                }
             }
         }
     });
@@ -650,8 +645,160 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
     let mut changed = false;
     let max_h = (ctx.content_rect().height() - 80.0).max(200.0);
     egui::Window::new("Settings").open(&mut open).resizable(false).max_height(max_h).show(ctx, |ui| {
-        egui::ScrollArea::vertical().auto_shrink([true, false]).max_height(max_h).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut app.settings_full, false, "Short").on_hover_text("the everyday settings");
+            ui.selectable_value(&mut app.settings_full, true, "Detailed").on_hover_text("all of them: optics, calibration, stage, autofocus, display");
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([true, false]).max_height(max_h - 40.0).show(ui, |ui| {
         egui::Grid::new("set").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("Light (F2)");
+            ui.horizontal(|ui| {
+                let (light, _, _) = app.link.lamps();
+                let mut on = light > 0;
+                if ui.checkbox(&mut on, "on").changed() {
+                    app.toggle_light();
+                }
+                let mut lv = app.proj.light_level;
+                if ui.add(egui::Slider::new(&mut lv, 1..=5)).changed() {
+                    app.proj.light_level = lv;
+                    changed = true;
+                    if light > 0 {
+                        app.link.send(json!({"cmd": "light", "level": lv}));
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Camera exposure, ms");
+            camera(app, ui);
+            ui.end_row();
+            ui.label("White balance");
+            ui.vertical(|ui| {
+                let mut g = app.proj.wb;
+                let mut wb_changed = false;
+                for (v, n) in g.iter_mut().zip(["R", "G", "B"]) {
+                    wb_changed |= ui.add(egui::Slider::new(v, 0.2..=5.0).logarithmic(true).fixed_decimals(3).text(n)).changed();
+                }
+                if wb_changed {
+                    app.set_white(g);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Pick grey").on_hover_text("then click on the map on something that should be grey or white").clicked() {
+                        app.tool = Tool::White;
+                        app.message = "click on something that should be grey or white".into();
+                    }
+                    if ui.button("Auto").on_hover_text("grey world: the live picture's average made grey").clicked() {
+                        app.auto_white();
+                    }
+                    if ui.button("Off").clicked() {
+                        app.set_white([1.0, 1.0, 1.0]);
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label("Overlap");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.6)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality)").changed();
+            ui.end_row();
+            ui.label("Quality rounds");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.quality_rounds, 1..=9)).on_hover_text("each scanned and stitched anew, differently (shifted grid, overlap, order); the best is kept. Quick: 1").changed();
+            ui.end_row();
+            ui.label("Autofocus");
+            ui.horizontal(|ui| {
+                let word = if app.proj.scan.autofocus { "on" } else { "off" };
+                changed |= ui.checkbox(&mut app.proj.scan.autofocus, word).on_hover_text("off: every frame at the z the scan began at (or the z of the Points)").changed();
+                ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
+                    for m in crate::focus::Mode::ALL {
+                        changed |= ui.selectable_value(&mut app.proj.scan.focus_mode, m, m.name()).on_hover_text(m.help()).changed();
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label("Z step, um");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.z_step_um, 0.5..=200.0).logarithmic(true)).on_hover_text(". and , (PageUp, PageDown); with Shift five steps").changed();
+            ui.end_row();
+            ui.label("Arrow step, part of the field");
+            ui.add(egui::Slider::new(&mut app.arrow_frac, 0.1..=1.0));
+            ui.end_row();
+            ui.label("Export overlap, um");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.export_pad_um, 0.0..=200.0)).on_hover_text("each exported square's picture reaches this far past its crosses, so neighbours overlap; 0: edge to edge").changed();
+            ui.end_row();
+            ui.label("Export transparency, %");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.export_transparency, 0..=90)).on_hover_text("AutoCAD's layer transparency of each selection's layer (changeable there)").changed();
+            ui.end_row();
+            ui.label("Entity classes");
+            ui.vertical(|ui| {
+                let mut gone = None;
+                let n = app.proj.tags.len();
+                for k in 0..n {
+                    ui.horizontal(|ui| {
+                        let t = &mut app.proj.tags[k];
+                        changed |= ui.color_edit_button_srgb(&mut t.color).changed();
+                        let old = t.name.clone();
+                        if ui.add(egui::TextEdit::singleline(&mut t.name).desired_width(120.0)).changed() {
+                            let new = t.name.clone();
+                            // the selections that carry it follow the new name
+                            for smp in app.proj.samples.iter_mut() {
+                                for s in smp.selections.iter_mut() {
+                                    for x in s.tags.iter_mut().filter(|x| **x == old) {
+                                        *x = new.clone();
+                                    }
+                                }
+                            }
+                            changed = true;
+                        }
+                        let used: usize = app.proj.samples.iter().flat_map(|s| &s.selections).filter(|s| s.tags.contains(&app.proj.tags[k].name)).count();
+                        ui.label(RichText::new(format!("{used} marked")).weak().size(11.0));
+                        if ui.small_button("x").on_hover_text("remove this class (the selections marked with it become unmarked)").clicked() {
+                            gone = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = gone {
+                    let name = app.proj.tags.remove(k).name;
+                    for smp in app.proj.samples.iter_mut() {
+                        for s in smp.selections.iter_mut() {
+                            s.tags.retain(|x| *x != name);
+                        }
+                    }
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add class").clicked() {
+                        let n = app.proj.tags.len() + 1;
+                        let hue = (n as f32 * 0.17) % 1.0;
+                        let c = egui::ecolor::Hsva::new(hue, 0.6, 0.9, 1.0).to_srgb();
+                        app.proj.tags.push(crate::project::Tag { name: format!("Class {n}"), color: [c[0], c[1], c[2]] });
+                        changed = true;
+                    }
+                    ui.label(RichText::new("what a selection can be marked as (Mark entity on its card): to label a dataset and find things again").weak().size(11.0));
+                });
+            });
+            ui.end_row();
+            ui.label("Lab journal");
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut app.proj.scan.journal, "with every export").on_hover_text("journal/journal.pdf and journal.md next to the drawing: what was done, in order, with the maps, surfaces, objects, numbers and your notes").changed();
+            });
+            ui.end_row();
+            ui.label("MStitch");
+            ui.horizontal(|ui| {
+                let busy = app.mstitch_setup.is_some();
+                if ui.add_enabled(!busy, egui::Button::new("Install / update")).on_hover_text("the latest MStitch release, into a folder of its own (Python included); also done by itself at start when MStitch is missing").clicked() {
+                    app.proj.scan.mstitch = crate::mstitch_setup::managed_command();
+                    app.setup_mstitch(true);
+                }
+                let note = match &app.mstitch_setup {
+                    Some(st) => st.lock().unwrap().stage.clone(),
+                    None => app.mstitch_note.clone(),
+                };
+                ui.label(RichText::new(note).weak().size(11.0));
+            });
+            ui.end_row();
+        });
+        // set once, or by the calibration: out of the way
+        if app.settings_full {
+            ui.separator();
+            ui.label(RichText::new("Detailed").strong());
+            egui::Grid::new("set_adv").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label("Server");
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut app.address);
@@ -678,27 +825,6 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.end_row();
             ui.label("um per pixel");
             ui.label(format!("{:.4}", app.proj.optics().um_per_px()));
-            ui.end_row();
-            ui.label("Light (F2)");
-            ui.horizontal(|ui| {
-                let (light, _, _) = app.link.lamps();
-                let mut on = light > 0;
-                if ui.checkbox(&mut on, "on").changed() {
-                    app.toggle_light();
-                }
-                ui.label("level");
-                let mut lv = app.proj.light_level;
-                if ui.add(egui::Slider::new(&mut lv, 1..=5)).changed() {
-                    app.proj.light_level = lv;
-                    changed = true;
-                    if light > 0 {
-                        app.link.send(json!({"cmd": "light", "level": lv}));
-                    }
-                }
-            });
-            ui.end_row();
-            ui.label("Camera exposure, ms");
-            camera(app, ui);
             ui.end_row();
             ui.label("Camera orientation");
             ui.horizontal(|ui| {
@@ -795,146 +921,25 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 });
                 ui.end_row();
             }
-            ui.label("White balance R G B");
-            ui.horizontal(|ui| {
-                let mut g = app.proj.wb;
-                let mut wb_changed = false;
-                for v in g.iter_mut() {
-                    wb_changed |= ui.add(egui::DragValue::new(v).speed(0.005).range(0.2..=5.0).fixed_decimals(3)).changed();
-                }
-                if wb_changed {
-                    app.set_white(g);
-                }
-            });
-            ui.end_row();
-            ui.label("");
-            ui.horizontal(|ui| {
-                if ui.button("Pick grey").on_hover_text("then click on the map on something that should be grey or white").clicked() {
-                    app.tool = Tool::White;
-                    app.message = "click on something that should be grey or white".into();
-                }
-                if ui.button("Auto (live)").on_hover_text("grey world: the live picture's average made grey").clicked() {
-                    app.auto_white();
-                }
-                if ui.button("Off").clicked() {
-                    app.set_white([1.0, 1.0, 1.0]);
-                }
-            });
-            ui.end_row();
             ui.label("Motor step, um");
-            changed |= ui.add(egui::DragValue::new(&mut app.proj.step_um).speed(0.001).range(0.001..=1000.0)).changed();
-            ui.end_row();
-            ui.label("Overlap");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.6)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality)").changed();
-            });
-            ui.end_row();
-            ui.label("Export overlap, um");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.export_pad_um).range(0.0..=200.0).speed(0.5)).changed();
-                ui.label(RichText::new("each exported square's picture reaches this far past its crosses: the crosses whole in every picture, neighbours overlap (the same map), so in AutoCAD each can be checked and moved by hand. 0: edge to edge").weak().size(11.0));
-            });
-            ui.end_row();
-            ui.label("Export transparency, %");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.export_transparency).range(0..=90)).changed();
-                ui.label(RichText::new("each ticked selection is a layer of one drawing, this transparent (AutoCAD's layer transparency, changeable there): where they overlap both show; the lithography drawing lies under them").weak().size(11.0));
-            });
-            ui.end_row();
-            ui.label("Entity classes");
-            ui.vertical(|ui| {
-                let mut gone = None;
-                let n = app.proj.tags.len();
-                for k in 0..n {
-                    ui.horizontal(|ui| {
-                        let t = &mut app.proj.tags[k];
-                        changed |= ui.color_edit_button_srgb(&mut t.color).changed();
-                        let old = t.name.clone();
-                        if ui.add(egui::TextEdit::singleline(&mut t.name).desired_width(120.0)).changed() {
-                            let new = t.name.clone();
-                            // the selections that carry it follow the new name
-                            for smp in app.proj.samples.iter_mut() {
-                                for s in smp.selections.iter_mut() {
-                                    for x in s.tags.iter_mut().filter(|x| **x == old) {
-                                        *x = new.clone();
-                                    }
-                                }
-                            }
-                            changed = true;
-                        }
-                        let used: usize = app.proj.samples.iter().flat_map(|s| &s.selections).filter(|s| s.tags.contains(&app.proj.tags[k].name)).count();
-                        ui.label(RichText::new(format!("{used} marked")).weak().size(11.0));
-                        if ui.small_button("x").on_hover_text("remove this class (the selections marked with it become unmarked)").clicked() {
-                            gone = Some(k);
-                        }
-                    });
-                }
-                if let Some(k) = gone {
-                    let name = app.proj.tags.remove(k).name;
-                    for smp in app.proj.samples.iter_mut() {
-                        for s in smp.selections.iter_mut() {
-                            s.tags.retain(|x| *x != name);
-                        }
-                    }
-                    changed = true;
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Add class").clicked() {
-                        let n = app.proj.tags.len() + 1;
-                        let hue = (n as f32 * 0.17) % 1.0;
-                        let c = egui::ecolor::Hsva::new(hue, 0.6, 0.9, 1.0).to_srgb();
-                        app.proj.tags.push(crate::project::Tag { name: format!("Class {n}"), color: [c[0], c[1], c[2]] });
-                        changed = true;
-                    }
-                    ui.label(RichText::new("what a selection can be marked as (Mark entity on its card): to label a dataset and find things again").weak().size(11.0));
-                });
-            });
-            ui.end_row();
-            ui.label("Lab journal");
-            ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut app.proj.scan.journal, "with every export").on_hover_text("journal/journal.pdf and journal.md next to the drawing: what was done, in order, with the maps, surfaces, objects, numbers and your notes").changed();
-            });
-            ui.end_row();
-            ui.label("Quality rounds");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.quality_rounds).range(1..=9)).changed();
-                ui.label(RichText::new("each scanned and stitched anew, differently (shifted grid, overlap, order); the best by all the Summary's numbers is kept. Quick: always 1").weak().size(11.0));
-            });
+            changed |= ui.add(egui::Slider::new(&mut app.proj.step_um, 0.001..=10.0).logarithmic(true).max_decimals(4)).changed();
             ui.end_row();
             ui.label("Settle before a frame, ms");
-            changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.settle_ms).range(0.0..=2000.0)).changed();
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.settle_ms, 0.0..=2000.0)).changed();
             ui.end_row();
             ui.label("Backlash approach, um");
-            changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.back_um).range(0.0..=500.0)).changed();
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.back_um, 0.0..=500.0)).changed();
             ui.end_row();
-            ui.label("Autofocus while scanning");
-            ui.horizontal(|ui| {
-                let word = if app.proj.scan.autofocus { "on" } else { "off" };
-                changed |= ui
-                    .checkbox(&mut app.proj.scan.autofocus, word)
-                    .on_hover_text("off: every frame at the z the scan began at, nothing searched or followed")
-                    .changed();
-                ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
+            ui.label("Autofocus search");
+            ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
+                ui.horizontal(|ui| {
                     ui.label("blurred below");
-                    changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.focus_drop).speed(0.01).range(0.3..=0.95)).changed();
-                    ui.label("of the last sharp; look up to +-");
-                    changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.focus_max_um).speed(1.0).range(5.0..=100.0)).changed();
+                    changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_drop, 0.3..=0.95)).on_hover_text("of the last sharp frame: then focus is looked for").changed();
+                    ui.label("up to +-");
+                    changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_max_um, 5.0..=100.0)).changed();
                     ui.label("um");
                 });
             });
-            ui.end_row();
-            ui.label("Autofocus");
-            ui.add_enabled_ui(app.proj.scan.autofocus, |ui| {
-                ui.horizontal(|ui| {
-                    for m in crate::focus::Mode::ALL {
-                        changed |= ui.selectable_value(&mut app.proj.scan.focus_mode, m, m.name()).on_hover_text(m.help()).changed();
-                    }
-                    ui.label(RichText::new(format!("depth of field {:.1} um ({})", crate::focus::dof_um(&app.proj.optics().objective), app.proj.optics().objective)).weak().size(11.0));
-                });
-            });
-            ui.end_row();
-            ui.label("");
-            ui.label(RichText::new(app.proj.scan.focus_mode.help()).weak().size(11.0));
             ui.end_row();
             ui.label("Scale vs focus");
             ui.horizontal(|ui| {
@@ -945,33 +950,10 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             });
             ui.end_row();
             ui.label("Autofocus window, +- um");
-            ui.horizontal(|ui| {
-                changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.focus_window_um).speed(1.0).range(0.0..=2000.0)).changed();
-                ui.label(RichText::new("z never leaves this around where the scan started (or where Focus was pressed); 0: no limit").weak().size(11.0));
-            });
-            ui.end_row();
-            ui.label("Z step (. and , keys / PageUp, PageDown), um");
-            changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.z_step_um).speed(0.5).range(0.5..=200.0)).on_hover_text("with Shift (> and <): five steps").changed();
-            ui.end_row();
-            ui.label("MStitch");
-            ui.horizontal(|ui| {
-                let busy = app.mstitch_setup.is_some();
-                if ui.add_enabled(!busy, egui::Button::new("Install / update")).on_hover_text("the latest MStitch release, into a folder of its own (Python included); also done by itself at start when MStitch is missing").clicked() {
-                    app.proj.scan.mstitch = crate::mstitch_setup::managed_command();
-                    app.setup_mstitch(true);
-                }
-                let note = match &app.mstitch_setup {
-                    Some(st) => st.lock().unwrap().stage.clone(),
-                    None => app.mstitch_note.clone(),
-                };
-                ui.label(RichText::new(note).weak().size(11.0));
-            });
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.focus_window_um, 0.0..=2000.0)).on_hover_text("z never leaves this around where the scan started (or where Focus was pressed); 0: no limit").changed();
             ui.end_row();
             ui.label("MStitch command");
             changed |= ui.text_edit_singleline(&mut app.proj.scan.mstitch).on_hover_text("set by itself; change only to use MStitch from a Python of your own").changed();
-            ui.end_row();
-            ui.label("Arrow step, part of the field");
-            ui.add(egui::Slider::new(&mut app.arrow_frac, 0.1..=1.0));
             ui.end_row();
             ui.label("Stage on the screen: mirror");
             ui.horizontal(|ui| {
@@ -986,7 +968,8 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 app.link.state.lock().unwrap().live_fps = fps;
             }
             ui.end_row();
-        });
+            });
+        }
         ui.separator();
         ui.label(RichText::new("Keys: arrows move the picture that way on the screen (Shift: 1/10, Ctrl: a whole field), Space stops, . and , (or PageUp / PageDown) move z by the step, with Shift (> <) five steps, F2 light, F follows the stage, Home shows the whole sample, E/S/L/P tools, G Go to, Esc cancels a selection. Mouse: drag pans, wheel zooms, double click moves the stage there.").weak().size(11.5));
         });
@@ -1229,9 +1212,9 @@ fn camera(app: &mut App, ui: &mut egui::Ui) {
     ui.add_enabled_ui(connected && !scanning, |ui| {
         ui.horizontal(|ui| {
             let (mut e, mut g) = app.cam_edit.or(now).unwrap_or((20.0, 1.0));
-            let re = ui.add_enabled(!app.auto_exposure, egui::DragValue::new(&mut e).speed(0.1).range(0.05..=2000.0).fixed_decimals(2));
+            let re = ui.add_enabled(!app.auto_exposure, egui::Slider::new(&mut e, 0.05..=2000.0).logarithmic(true).max_decimals(2));
             ui.label("gain");
-            let rg = ui.add(egui::DragValue::new(&mut g).speed(0.05).range(1.0..=16.0).fixed_decimals(0));
+            let rg = ui.add(egui::Slider::new(&mut g, 1.0..=16.0).step_by(1.0).fixed_decimals(0));
             if re.changed() || rg.changed() {
                 app.cam_edit = Some((e, g));
             }
@@ -1947,4 +1930,54 @@ pub fn run_corner(app: &mut App, ctx: &egui::Context, map: egui::Rect) {
             }
         });
     });
+}
+
+/// The scans of one selection, in the middle of the screen: pick the map shown and exported.
+pub fn scan_picker(app: &mut App, ctx: &egui::Context) {
+    let Some(id) = app.scan_pick else { return };
+    let Some(sel) = app.proj.sample().selections.iter().find(|s| s.id == id).cloned() else {
+        app.scan_pick = None;
+        return;
+    };
+    let mut open = true;
+    let mut pick: Option<Option<String>> = None;
+    let now = sel.best_scan().and_then(|b| b.map.clone());
+    egui::Window::new(format!("Scans of {}", sel.name)).id(egui::Id::unique("scan_picker")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.set_min_width(340.0);
+        if ui.selectable_label(sel.shown.is_none(), "Best, by itself (the newest)").clicked() {
+            pick = Some(None);
+        }
+        ui.separator();
+        let with_map: Vec<_> = sel.scans.iter().rev().filter(|sc| sc.map.is_some()).collect();
+        if with_map.is_empty() {
+            ui.label(RichText::new("no stitched map yet").weak());
+        }
+        for sc in with_map {
+            let m = sc.map.clone().unwrap();
+            let round = sc.variant.as_ref().map(|v| format!(", round {} of {}", v.round, v.of)).unwrap_or_default();
+            let text = format!("{} {}  ({} frames{round})", sc.mode.name(), sc.when, sc.n_frames);
+            if ui.selectable_label(now.as_deref() == Some(m.as_str()) && sel.shown.is_some(), text).clicked() {
+                pick = Some(Some(m));
+            }
+        }
+        let failed = sel.scans.iter().filter(|sc| sc.map.is_none()).count();
+        if failed > 0 {
+            ui.label(RichText::new(format!("{failed} without a map (not listed)")).weak().size(11.0));
+        }
+    });
+    if let Some(p) = pick {
+        if let Some(s) = app.proj.selection_mut(id) {
+            if s.shown != p {
+                s.shown = p;
+                // another map: its own placement, aligned anew
+                s.fix = None;
+                app.auto_align = true;
+            }
+        }
+        app.scan_pick = None;
+        app.changed();
+    }
+    if !open {
+        app.scan_pick = None;
+    }
 }

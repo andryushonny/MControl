@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Frame centres for a rectangle, row by row (y), each row left to right (x).
-/// Most frames one selection may take: a quick stitch handles up to 1200 (with the overlap), a quality one
-/// up to 225; above that no graphics card in the lab copes.
-pub const QUICK_MAX: usize = 1200;
-pub const QUALITY_MAX: usize = 225;
+/// Most frames one selection may take, quick (one round) and quality (each round) alike.
+///
+pub const QUICK_MAX: usize = 2000;
+pub const QUALITY_MAX: usize = 2000;
 
 pub fn limit(mode: Mode) -> usize {
     match mode {

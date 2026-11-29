@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.45
+- Every map shown, whatever objective took it.
+- "..." on a selection: its scans listed in the middle of the screen, pick the map shown and exported (or "Best, by itself").
+- Up to 2000 frames for quick and quality alike.
+- Settings: Short (the everyday ones) or Detailed (all); sliders beside the numbers.
+- Maps over the same place lie on each other exactly: after the crosses, each map is shifted (only shifted, nothing stretched) onto the older map it overlaps most, by the picture in the overlap. Crosses can be marked on any selection: one lattice for the sample.
+- No Align button: aligned by itself after a stitch, a Move, new crosses, a map picked, and always right before Export (which waits for running stitches). The Undo align button is gone too.
+- Export: every layer at opacity 1 (the layer transparency stays AutoCAD's).
+- Needs MStitch 0.6.7 (installed by itself): crosses pin frames gently, so seams are not torn to reach a cross and distances in a map are kept.
+
 ## 0.6.44
 - Quick is one round of quality: the same overlap (one Overlap setting now) and the same stitching (MStitch quality); quality is several rounds.
 - No more Stitch again: done by itself. Crosses marked or moved (3 s after the last change, nothing scanning): every map with crosses inside is stitched again pinned to them. MStitch updated: the scans whose stitching failed are stitched again.

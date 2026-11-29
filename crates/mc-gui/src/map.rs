@@ -80,9 +80,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     // stitched maps: bottom of the list first, so the top of the list lies on top
     let sample = app.proj.sample().clone();
-    // only the maps taken with the objective on now (each objective its own picture of the sample)
-    let on_now = app.proj.optics().objective.clone();
-    for s in sample.selections.iter().rev().filter(|s| s.visible && app.proj.optics_of(s).objective == on_now) {
+    // every map, whatever objective took it
+    for s in sample.selections.iter().rev().filter(|s| s.visible) {
         if let Some(m) = s.best_scan().and_then(|sc| sc.map.clone()) {
             if let (Some(p), Some(raw)) = (app.maps.get_mut(&m), app.map_raw.get(&m)) {
                 // where the map stands: as stitched, then Align's correction

@@ -41,6 +41,9 @@ pub struct Selection {
     /// the map chosen by the rounds' vote (its folder)
     #[serde(default)]
     pub chosen: Option<String>,
+    /// the map picked by hand to show and cut (its folder); None: the best one, by itself
+    #[serde(default)]
+    pub shown: Option<String>,
     pub id: u32,
     pub name: String,
     pub rect: Rect,
@@ -87,6 +90,11 @@ fn opaque() -> f32 {
 impl Selection {
     /// The map shown and cut: the newest quality scan, else the newest quick one.
     pub fn best_scan(&self) -> Option<&Scan> {
+        if let Some(sh) = &self.shown {
+            if let Some(sc) = self.scans.iter().find(|s| s.map.as_deref() == Some(sh.as_str())) {
+                return Some(sc);
+            }
+        }
         // the round chosen by vote, while it is the latest group of rounds
         if let Some(c) = &self.chosen {
             if let Some(sc) = self.scans.iter().find(|s| s.map.as_deref() == Some(c.as_str())) {
@@ -441,6 +449,7 @@ impl Project {
         let objective = self.optics().objective.clone();
         self.sample_mut().selections.insert(0, Selection {
             chosen: None,
+            shown: None,
             id,
             name: format!("Selection {}", n + 1),
             rect,

@@ -227,3 +227,101 @@ mod tests {
         }
     }
 }
+
+/// Two maps over the same place: the shift (stage um) that, added to map `b`'s placement, makes it lie on map
+/// `a` there pixel to pixel, found by normalised cross-correlation over their overlap `ov`, coarse to fine down
+/// to the finer map's pixel (and a parabola under it). Only a shift: nothing is stretched, every distance kept.
+/// None when the overlap shows nothing to match (a correlation under 0.5) or is too small.
+pub fn overlap_shift(a: &crate::picture::Pyramid, pa: &Affine, b: &crate::picture::Pyramid, pb: &Affine, ov: &Rect, search_um: f64) -> Option<(P2, f64)> {
+    let fine = pa.scale().min(pb.scale());
+    let sz = ov.size();
+    if sz[0] < 20.0 * fine || sz[1] < 20.0 * fine {
+        return None;
+    }
+    // the pyramid level whose pixel is no bigger than `step`
+    let level = |p: &crate::picture::Pyramid, place: &Affine, step: f64| -> usize {
+        let mut k = 0;
+        while k + 1 < p.levels.len() && place.scale() * (1u64 << (k + 1)) as f64 <= step {
+            k += 1;
+        }
+        k
+    };
+    let grey = |p: &crate::picture::Pyramid, place: &Affine, k: usize, q: P2| -> Option<f32> {
+        let uv = place.inverse().apply(q);
+        let d = (1u64 << k) as f64;
+        p.levels[k].sample(uv[0] / d, uv[1] / d).map(|c| (c[0] as f32 + c[1] as f32 + c[2] as f32) / 3.0)
+    };
+    const N: usize = 140;
+    let mut t: P2 = [0.0, 0.0];
+    let mut step = (search_um / 10.0).max(sz[0].max(sz[1]) / N as f64).max(fine);
+    let mut m: i64 = (search_um / step).ceil() as i64;
+    let mut best_ncc;
+    loop {
+        // the window: the overlap, or its middle when the step is fine
+        let c = ov.center();
+        let (wx, wy) = ((sz[0] / step).floor().min(N as f64) as i64, (sz[1] / step).floor().min(N as f64) as i64);
+        if wx < 8 || wy < 8 {
+            return None;
+        }
+        let x0 = c[0] - wx as f64 * step / 2.0;
+        let y0 = c[1] - wy as f64 * step / 2.0;
+        let (ka, kb) = (level(a, pa, step), level(b, pb, step));
+        let av: Vec<Option<f32>> = (0..wy).flat_map(|j| (0..wx).map(move |i| (i, j))).map(|(i, j)| grey(a, pa, ka, [x0 + i as f64 * step, y0 + j as f64 * step])).collect();
+        let (bw, bh) = (wx + 2 * m, wy + 2 * m);
+        // b around, shifted by the shift so far: b(q - t - k step) = bv[i - kx, j - ky]
+        let bv: Vec<Option<f32>> = (0..bh).flat_map(|j| (0..bw).map(move |i| (i, j))).map(|(i, j)| grey(b, pb, kb, [x0 - t[0] + (i - m) as f64 * step, y0 - t[1] + (j - m) as f64 * step])).collect();
+        let ncc = |kx: i64, ky: i64| -> f64 {
+            let (mut n, mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0);
+            for j in 0..wy {
+                for i in 0..wx {
+                    let (Some(x), Some(y)) = (av[(j * wx + i) as usize], bv[((j - ky + m) * bw + (i - kx + m)) as usize]) else { continue };
+                    let (x, y) = (x as f64, y as f64);
+                    n += 1.0;
+                    sa += x;
+                    sb += y;
+                    saa += x * x;
+                    sbb += y * y;
+                    sab += x * y;
+                }
+            }
+            if n < 0.3 * (wx * wy) as f64 {
+                return -1.0;
+            }
+            let (va, vb) = (saa - sa * sa / n, sbb - sb * sb / n);
+            if va <= 1e-6 * n || vb <= 1e-6 * n {
+                return -1.0;
+            }
+            (sab - sa * sb / n) / (va * vb).sqrt()
+        };
+        let mut grid = vec![-1.0; ((2 * m + 1) * (2 * m + 1)) as usize];
+        let (mut bx, mut by, mut bv_) = (0i64, 0i64, -2.0);
+        for ky in -m..=m {
+            for kx in -m..=m {
+                let v = ncc(kx, ky);
+                grid[((ky + m) * (2 * m + 1) + kx + m) as usize] = v;
+                if v > bv_ {
+                    (bx, by, bv_) = (kx, ky, v);
+                }
+            }
+        }
+        if bv_ < 0.5 {
+            return None;
+        }
+        let g = |kx: i64, ky: i64| grid[((ky + m) * (2 * m + 1) + kx + m) as usize];
+        // under the step: a parabola through the peak and its neighbours
+        let sub = |l: f64, c: f64, r: f64| {
+            let d = l - 2.0 * c + r;
+            if d < 0.0 { (0.5 * (l - r) / d).clamp(-0.5, 0.5) } else { 0.0 }
+        };
+        let fx = if bx.abs() < m { sub(g(bx - 1, by), bv_, g(bx + 1, by)) } else { 0.0 };
+        let fy = if by.abs() < m { sub(g(bx, by - 1), bv_, g(bx, by + 1)) } else { 0.0 };
+        t = [t[0] + (bx as f64 + fx) * step, t[1] + (by as f64 + fy) * step];
+        best_ncc = bv_;
+        if step <= fine * 1.01 {
+            break;
+        }
+        step = (step / 4.0).max(fine);
+        m = 6;
+    }
+    (geom::len(t) <= search_um * 1.5).then_some((t, best_ncc))
+}
