@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.52
+- Export: the pictures were there but hard to see in TrueView: every selection's layer was written 70 % transparent (the default since the export window came), the pictures at 30 % over a black background. Now 0 % by default (the old setting is not carried over); it can still be set in the Export window. The drawing also opens on its content: the header's extents and the opening view are set to what the drawing holds (the view was a 1000-unit square at 0, 0, which in microns showed little of it).
+- Open folder (after an export) opens the export's folder with drawing.dxf selected: Explorer was given the path with forward slashes and opened Documents instead. More > Open project folder.
+
 ## 0.6.51
 - One lattice for all maps, fitted to every cross on every shown map. The lattice's crosses are found by themselves on each map where the lattice puts them, first near the signed ones and then outwards, pass by pass; the lattice (origin and both steps, not assumed square) and the maps' places are then solved together with the overlaps. Two signed crosses in one column could not tell the step across: it was taken equal to the one along, and a few columns away the lattice was microns off the real crosses. Test: crosses 102.3 um apart across and 100 along, two signed in one column: the step comes out 102.301 um, 235 crosses on 30 maps lie on the lattice to 0.012 um rms (worst 0.05 um); 100 maps: 711 crosses, 0.022 um rms.
 - Every cross used is marked on the map: green within 0.3 um of its lattice node, amber beyond (with the distance). The Lattice panel says how many crosses on how many maps, the rms and the worst.

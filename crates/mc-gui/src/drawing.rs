@@ -19,6 +19,8 @@ pub struct Dxf {
     images: Vec<(String, String)>, // (name, IMAGEDEF handle)
     image_dict: String,
     raster_vars: String,
+    /// what the entities cover: the drawing opens zoomed to it
+    ext: [f64; 4],
 }
 
 /// one pair: the group code right-aligned in 3, then the value
@@ -39,10 +41,16 @@ fn num(v: f64) -> String {
 
 impl Dxf {
     pub fn new() -> Dxf {
-        let mut d = Dxf { next: FIRST_FREE, layers: String::new(), entities: String::new(), objects: String::new(), images: vec![], image_dict: String::new(), raster_vars: String::new() };
+        let mut d = Dxf { next: FIRST_FREE, layers: String::new(), entities: String::new(), objects: String::new(), images: vec![], image_dict: String::new(), raster_vars: String::new(), ext: [f64::MAX, f64::MAX, f64::MIN, f64::MIN] };
         d.image_dict = d.handle();
         d.raster_vars = d.handle();
         d
+    }
+
+    fn cover(&mut self, p: [f64; 2]) {
+        if p[0].is_finite() && p[1].is_finite() {
+            self.ext = [self.ext[0].min(p[0]), self.ext[1].min(p[1]), self.ext[2].max(p[0]), self.ext[3].max(p[1])];
+        }
     }
 
     fn handle(&mut self) -> String {
@@ -94,6 +102,8 @@ impl Dxf {
     }
 
     pub fn line(&mut self, layer: &str, a: [f64; 2], b: [f64; 2]) {
+        self.cover(a);
+        self.cover(b);
         self.entity("LINE", layer);
         let o = &mut self.entities;
         pair(o, 100, "AcDbLine");
@@ -103,6 +113,9 @@ impl Dxf {
     }
 
     pub fn polyline(&mut self, layer: &str, pts: &[[f64; 2]], closed: bool) {
+        for p in pts {
+            self.cover(*p);
+        }
         self.entity("LWPOLYLINE", layer);
         let o = &mut self.entities;
         pair(o, 100, "AcDbPolyline");
@@ -116,6 +129,7 @@ impl Dxf {
 
     /// text whose lower left corner is at `at`
     pub fn text(&mut self, layer: &str, at: [f64; 2], height: f64, s: &str) {
+        self.cover(at);
         self.entity("TEXT", layer);
         let o = &mut self.entities;
         pair(o, 100, "AcDbText");
@@ -129,6 +143,8 @@ impl Dxf {
     /// A raster picture `file` (path relative to the drawing) of `px` pixels; its lower left corner at `at`,
     /// one pixel `du` x `dv` drawing units. Row 0 of the file is the top of the picture.
     pub fn image(&mut self, layer: &str, file: &str, px: [usize; 2], at: [f64; 2], du: f64, dv: f64) {
+        self.cover(at);
+        self.cover([at[0] + du * px[0] as f64, at[1] + dv * px[1] as f64]);
         let def = self.handle();
         let reactor = self.handle();
         let e = self.entity("IMAGE", layer);
@@ -260,6 +276,24 @@ impl Dxf {
         while out.ends_with("\n\n") {
             out.pop();
         }
+        // opened, it shows everything: the extents in the header, the view on them (the template's view was a
+        // 1000-unit square at 0, 0: in microns the pictures lay far outside it and nothing was seen)
+        if self.ext[0] <= self.ext[2] {
+            let e = self.ext;
+            let n = |v: f64| num(v);
+            for (key, x, y) in [("$EXTMIN", e[0], e[1]), ("$EXTMAX", e[2], e[3])] {
+                let a = format!("{key}\n 10\n1e+20\n 20\n1e+20\n 30\n1e+20\n");
+                let a2 = format!("{key}\n 10\n-1e+20\n 20\n-1e+20\n 30\n-1e+20\n");
+                let b = format!("{key}\n 10\n{}\n 20\n{}\n 30\n0.0\n", n(x), n(y));
+                out = out.replacen(&a, &b, 1).replacen(&a2, &b, 1);
+            }
+            if let Some(i) = out.find("*Active\n") {
+                let (c, w, h) = ([(e[0] + e[2]) / 2.0, (e[1] + e[3]) / 2.0], e[2] - e[0], e[3] - e[1]);
+                let tail = out[i..].replacen(" 12\n0.0\n 22\n0.0\n", &format!(" 12\n{}\n 22\n{}\n", n(c[0]), n(c[1])), 1).replacen(" 40\n1000.0\n", &format!(" 40\n{}\n", n((h.max(w / 1.6) * 1.05).max(1.0))), 1).replacen(" 41\n1.34\n", " 41\n1.6\n", 1);
+                out.truncate(i);
+                out.push_str(&tail);
+            }
+        }
         out
     }
 
@@ -272,6 +306,21 @@ impl Dxf {
 
 #[cfg(test)]
 mod tests {
+    /// Opened, the drawing shows its content: the extents in the header and the view on them.
+    #[test]
+    fn opens_on_its_content() {
+        let mut d = super::Dxf::new();
+        d.layer("A", 1, None);
+        d.image("A", ".\\a.png", [100, 50], [3000.0, 2000.0], 0.5, 0.5);
+        d.line("A", [2900.0, 1900.0], [3100.0, 2100.0]);
+        let t = d.text_out();
+        assert!(t.contains("$EXTMIN\n 10\n2900.0\n 20\n1900.0\n"), "{}", &t[..400]);
+        assert!(t.contains("$EXTMAX\n 10\n3100.0\n 20\n2100.0\n"));
+        let v = &t[t.find("*Active").unwrap()..];
+        assert!(v.contains(" 12\n3000.0\n 22\n2000.0\n"));
+        assert!(!v[..600].contains(" 40\n1000.0\n"));
+    }
+
     #[test]
     fn template_handles_are_the_ones_used() {
         let t = super::TEMPLATE;

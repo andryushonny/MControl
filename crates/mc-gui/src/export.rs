@@ -509,10 +509,22 @@ pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// Show a folder in the system's file manager.
+/// Show a file (selected) or a folder in the system's file manager. Explorer takes only an absolute path with
+/// back slashes: a relative one, forward slashes or the \\?\ prefix of a canonical path sent it to Documents.
 pub fn reveal(p: &Path) {
+    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf()));
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(p).spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        let s = abs.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix("\\\\?\\UNC\\").map(|r| format!("\\\\{r}")).unwrap_or_else(|| s.strip_prefix("\\\\?\\").unwrap_or(&s).to_string());
+        // a file: its folder opened with it selected; a folder: opened
+        let arg = if abs.is_file() { format!("/select,\"{s}\"") } else { format!("\"{s}\"") };
+        let _ = std::process::Command::new("explorer").raw_arg(arg).spawn();
+    }
     #[cfg(not(windows))]
-    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    {
+        let dir = if abs.is_file() { abs.parent().map(|d| d.to_path_buf()).unwrap_or(abs.clone()) } else { abs.clone() };
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
 }

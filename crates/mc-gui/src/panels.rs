@@ -62,6 +62,10 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             }
             // the rest: seldom needed
             ui.menu_button("More", |ui| {
+                if ui.button("Open project folder").on_hover_text(app.proj.folder.display().to_string()).clicked() {
+                    crate::export::reveal(&app.proj.folder);
+                    ui.close();
+                }
                 if ui.button("Summary").on_hover_text("how well each stitch went: its numbers, targets and their history").clicked() {
                     app.summary_open = !app.summary_open;
                     ui.close();
@@ -169,10 +173,8 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
                 }
                 Some(Ok(p)) => {
                     ui.label(RichText::new(format!("Exported: {}", p.display())).color(Color32::from_rgb(90, 210, 120)));
-                    if let Some(dir) = p.parent() {
-                        if ui.button("Open folder").on_hover_text("drawing.dxf with its pictures beside it: open the DXF in AutoCAD").clicked() {
-                            crate::export::reveal(dir);
-                        }
+                    if ui.button("Open folder").on_hover_text(format!("{}: the drawing with its pictures beside it (or the .zip)", p.parent().map(|d| d.display().to_string()).unwrap_or_default())).clicked() {
+                        crate::export::reveal(&p);
                     }
                 }
                 Some(Err(m)) => {

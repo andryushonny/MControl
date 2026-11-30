@@ -342,7 +342,8 @@ pub struct ScanSettings {
     #[serde(default = "export_pad")]
     pub export_pad_um: f64,
     /// export: the selections' layers this % transparent in the DXF (AutoCAD's layer transparency)
-    #[serde(default = "export_transparency")]
+    /// (a new name: the old setting, 70 % by default, made the pictures nearly invisible in TrueView)
+    #[serde(default, rename = "export_layer_transparency")]
     pub export_transparency: u8,
     /// blurred: less sharp than this part of the last sharp frames
     #[serde(default = "focus_drop")]
@@ -377,7 +378,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: export_transparency(), focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false }
     }
 }
 
@@ -592,9 +593,6 @@ fn zscale_dz() -> f64 {
     5.0
 }
 
-fn export_transparency() -> u8 {
-    70
-}
 fn export_pad() -> f64 {
     20.0
 }
