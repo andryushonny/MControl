@@ -154,7 +154,9 @@ pub fn session(w: usize, h: usize, m_px_per_um: [f64; 4], zoom: f64, sigma_um: f
     let det = m[0] * m[3] - m[1] * m[2];
     let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det];
     json!({"camera": {"w": w, "h": h, "um_per_px": det.abs().sqrt().recip(), "matrix": [[inv[0], inv[1]], [inv[2], inv[3]]]},
-           "stage": {"reported_sigma_um": sigma_um, "encoder": false, "motor_um": 1.0 / 0.18}})
+           // the ATR8300: no encoder, positioning accuracy 1 um by its datasheet; backlash on every axis (not in the
+           // datasheet: up to a few um, measured by MStitchX per axis); ~150 ms from a command to the move
+           "stage": {"reported_sigma_um": sigma_um, "encoder": false, "motor_um": 1.0 / 0.18, "backlash_max_um": 5.0, "latency_ms": 150.0}})
 }
 
 pub fn frame_path(stem: &Path) -> PathBuf {

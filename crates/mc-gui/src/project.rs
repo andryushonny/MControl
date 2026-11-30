@@ -371,9 +371,13 @@ pub struct ScanSettings {
     pub stitcher: String,
     #[serde(default = "mstitchx_cmd")]
     pub mstitchx: String,
-    /// MStitchX's matcher: "pc" (phase correlation), "xfeat" (XFeat + LighterGlue), "xfeat*"
-    #[serde(default = "pc")]
+    /// MStitchX's matcher: "neural" (XFeat + LighterGlue on the graphics card, keypoint tracks), "pc-gpu"
+    /// (phase correlation on the card), "pc" (phase correlation on the CPU)
+    #[serde(default = "neural")]
     pub x_matcher: String,
+    /// MStitchX settings brought up to date once (1: the neural matcher by default)
+    #[serde(default)]
+    pub x_v: u32,
     /// the snake's step along a row, motor steps (1: 5.6 um)
     #[serde(default = "one")]
     pub x_col_steps: usize,
@@ -410,7 +414,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: pc(), x_col_steps: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 1, x_col_steps: 1 }
     }
 }
 
@@ -529,6 +533,13 @@ impl Project {
             p.scan.average_frames = p.scan.average_frames.max(4);
             p.scan.precise_v = 1;
         }
+        // MStitchX 0.2: the neural matcher on the graphics card is the default (0.10's choices map onto it)
+        if p.scan.x_v < 1 {
+            if matches!(p.scan.x_matcher.as_str(), "pc" | "xfeat" | "xfeat*") {
+                p.scan.x_matcher = neural();
+            }
+            p.scan.x_v = 1;
+        }
         // the objectives' flat fields (a missing or broken file: none)
         for o in p.objectives.iter_mut() {
             if let Some(f) = &o.flat_file {
@@ -638,8 +649,8 @@ fn mstitchx_cmd() -> String {
     "python -m mstitchx".into()
 }
 
-fn pc() -> String {
-    "pc".into()
+fn neural() -> String {
+    "neural".into()
 }
 
 fn average_frames() -> usize {

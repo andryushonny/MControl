@@ -557,6 +557,10 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
                 meta["row"] = json!(j);
                 meta["col"] = json!(i);
                 meta["dir"] = json!(sgn as i32);
+                // the side each axis was last approached from: x along the row's direction, y always from below
+                // (the first row from back_um below, each next row a step up): MStitchX measures the backlash of
+                // each axis from the frames approached from the minus side
+                meta["approach"] = json!([sgn as i32, 1]);
                 meta["plan_um"] = json!(p);
                 meta["sharpness"] = json!(shot.sharpness);
                 if mag != 1.0 {

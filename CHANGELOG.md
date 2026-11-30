@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0
+- MStitchX 0.2: the stitching is neural and runs on the graphics card. XFeat once per frame, LighterGlue on all of a frame's partners in one batch, the sub-pixel measurement (phase correlation, Gauss-Newton on the whole overlap, its four quarters) batched on the card too; keypoints followed through time join the solve; as many partners per frame as fit before the next frame comes (the stream is under 10 frames/s and not steady). The matcher in Settings: Neural (GPU) - the default now -, Phase correlation (GPU), Phase correlation (CPU).
+- Installed by itself into MControl's own Python copy: MStitchX updated to 0.2, torch built for CUDA when there is an NVIDIA card (about 2.5 GB, once), kornia, XFeat's weights. A Python of your own (Settings -> MStitch command) is left alone: put torch with CUDA there yourself (pip install torch --index-url https://download.pytorch.org/whl/cu126).
+- Every frame tells MStitchX the side each axis was approached from: the stage's backlash is measured per axis. The stage's facts go with the session (no encoder, ~150 ms from a command to the move, backlash up to a few um).
+- Over bare substrate, where even the right match correlates weakly, a pair is taken when it stands far above chance and its parts agree: such frames no longer hang on the stage alone.
+
 ## 0.10.0
 - A second stitcher to choose in Settings: MStitchX (github.com/andryushonny/MStitchX), the live one. With it a scan is a snake on the motor's own steps (one step, 5.6 um, between frames along a row by default; rows alternately X+ and X-, each approached from its own side), and MStitchX gets every frame as soon as it is saved: it matches it with its neighbours along the row, across rows and on earlier passes (phase correlation, or XFeat + LighterGlue), places all frames together in one robust graph (the stage as a weak prior, its backlash on X- rows measured), and writes the map. Installed by itself beside MStitch (the phase correlation needs no torch).
 - MControl and MStitchX talk both ways (JSON lines): MStitchX asks to shoot a region again (a frame it could place by the stage alone), to change exposure or light, to pause or resume; MControl does it and answers. A region asked for again becomes a selection of its own ("<name> reshoot") in the queue: Play starts it.

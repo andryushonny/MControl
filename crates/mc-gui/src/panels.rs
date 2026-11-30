@@ -795,9 +795,9 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             if app.proj.scan.stitcher == "mstitchx" {
                 ui.label("MStitchX matcher");
                 ui.horizontal(|ui| {
-                    for (k, t, h) in [("pc", "Phase correlation", "classical, sub-pixel on the whole overlap"),
-                                      ("xfeat", "XFeat + LighterGlue", "learned features find the pair (GPU when there is one), the same sub-pixel measurement"),
-                                      ("xfeat*", "XFeat*", "semi-dense, where few keypoints")] {
+                    for (k, t, h) in [("neural", "Neural (GPU)", "XFeat + LighterGlue find every pair on the graphics card, all partners of a frame at once; the sub-pixel measurement batched there too; keypoints tracked through time join the solve"),
+                                      ("pc-gpu", "Phase correlation (GPU)", "classical, batched on the graphics card"),
+                                      ("pc", "Phase correlation (CPU)", "classical, no torch needed")] {
                         changed |= ui.selectable_value(&mut app.proj.scan.x_matcher, k.to_string(), t).on_hover_text(h).changed();
                     }
                 });
