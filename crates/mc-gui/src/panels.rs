@@ -249,6 +249,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
             ui.label(RichText::new("Select tool (S): click two corners on the map.").weak());
         }
         let mut action: Option<(usize, &str)> = None;
+        let mut card_drop: Option<(usize, usize)> = None;
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             let n = app.proj.sample().selections.len();
             for k in 0..n {
@@ -278,6 +279,14 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     let s = &mut app.proj.sample_mut().selections[k];
                     // name on the left; on the right, in the corner: what it is, and whether it is exported
                     ui.horizontal(|ui| {
+                        // the grip: drag the card up or down (higher: drawn over the others)
+                        ui.dnd_drag_source(ui.make_persistent_id(("selrow", sid)), k, |ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 22.0), egui::Sense::hover());
+                            crate::icons::paint(ui, crate::icons::Icon::Grip, r, Color32::GRAY);
+                        })
+                        .response
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text("drag up or down: higher in the list is drawn over the others");
                         let mut c = s.color;
                         if ui.color_edit_button_srgb(&mut c).changed() {
                             s.color = c;
@@ -285,7 +294,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         }
                         changed |= ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(96.0)).changed();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            changed |= ui.checkbox(&mut s.export, "").on_hover_text("export: ticked selections go into the drawing").changed();
+                            if ui.checkbox(&mut s.visible, "").on_hover_text("shown, and placed together with the other shown maps; off: hidden and left out of placing (export: its own list in Export)").changed() {
+                                changed = true;
+                            }
                             let now = s.tags.first().cloned();
                             let known = now.as_ref().and_then(|n| tags.iter().find(|t| &t.name == n)).cloned();
                             let label = match (&known, &now) {
@@ -418,12 +429,34 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     });
                 });
                 app.card_h.insert(sid, shown.response.rect.height());
+                let r = shown.response.interact(egui::Sense::hover());
+                if let Some(from) = r.dnd_hover_payload::<usize>() {
+                    // where it would go: a line above or below this card
+                    let below = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y > r.rect.center().y);
+                    if *from != k {
+                        let y = if below { r.rect.bottom() + 3.0 } else { r.rect.top() - 3.0 };
+                        ui.painter().hline(r.rect.x_range(), y, egui::Stroke::new(2.0, Color32::from_rgb(90, 160, 255)));
+                    }
+                }
+                if let Some(from) = r.dnd_release_payload::<usize>() {
+                    let below = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y > r.rect.center().y);
+                    card_drop = Some((*from, if below { k + 1 } else { k }));
+                }
                 ui.add_space(6.0);
                 if changed {
                     app.changed();
                 }
             }
         });
+        if let Some((from, to)) = card_drop {
+            let v = &mut app.proj.sample_mut().selections;
+            if from < v.len() && from != to && from + 1 != to {
+                let s = v.remove(from);
+                let to = if to > from { to - 1 } else { to };
+                v.insert(to.min(v.len()), s);
+                app.changed();
+            }
+        }
         if let Some((k, what)) = action {
             let id = app.proj.sample().selections[k].id;
             let rect = app.proj.sample().selections[k].rect;

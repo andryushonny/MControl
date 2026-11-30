@@ -473,15 +473,28 @@ pub fn load_manifest(dir: &Path) -> Result<(usize, usize, Affine, f64, Value), S
 
 /// The whole map (manifest.json + tiles): every pixel, in memory.
 pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
-    let (w, h, to_stage, umpp, m) = load_manifest(dir)?;
-    // more than the memory holds would close the program without a word
-    if w.saturating_mul(h) > 600_000_000 {
-        return Err(format!("the map is too large to show ({w} x {h} px): scan the area as several smaller selections"));
+    let (img, a, u, _) = load_map_max(dir, usize::MAX)?;
+    Ok((img, a, u))
+}
+
+/// The map with at most `max_px` pixels: a larger one is read at half, a quarter... of its resolution (each tile
+/// halved as it is read). Returns also that factor (1: every pixel); `to_stage` is the full map's.
+pub fn load_map_max(dir: &Path, max_px: usize) -> Result<(Rgb, Affine, f64, usize), String> {
+    let (fw, fh, to_stage, umpp, m) = load_manifest(dir)?;
+    let mut div = 1usize;
+    while (fw / div).saturating_mul(fh / div) > max_px {
+        div *= 2;
     }
+    let (w, h) = ((fw / div).max(1), (fh / div).max(1));
     let mut img = Rgb::new(w, h);
     for t in m["tiles"].as_array().ok_or("manifest: tiles")? {
-        let tile = pixels::read_png(&dir.join(t["file"].as_str().unwrap_or("")))?;
-        let (x0, y0) = (t["x"].as_u64().unwrap_or(0) as usize, t["y"].as_u64().unwrap_or(0) as usize);
+        let mut tile = pixels::read_png(&dir.join(t["file"].as_str().unwrap_or("")))?;
+        let mut d = 1;
+        while d < div {
+            tile = tile.half();
+            d *= 2;
+        }
+        let (x0, y0) = (t["x"].as_u64().unwrap_or(0) as usize / div, t["y"].as_u64().unwrap_or(0) as usize / div);
         for y in 0..tile.h.min(h.saturating_sub(y0)) {
             let n = tile.w.min(w.saturating_sub(x0)) * 3;
             let src = &tile.px[y * tile.w * 3..y * tile.w * 3 + n];
@@ -491,7 +504,7 @@ pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
     // grown by 2 px where no frame reached: next to another map (or along this one's ragged edge) no gap of a
     // fraction of a pixel shows as a dark line
     img.bleed(2);
-    Ok((img, to_stage, umpp))
+    Ok((img, to_stage, umpp, div))
 }
 
 /// A map's small copy (the longer side 1024 px at most), kept beside it as overview.png: what is shown while the

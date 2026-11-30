@@ -111,6 +111,8 @@ pub struct Loaded {
     size: (usize, usize),
     over: (Arc<Pyramid>, f64),
     full: Option<Arc<Pyramid>>,
+    /// the whole map read at 1/div of its resolution (too large)
+    div: usize,
 }
 
 /// MC_PROFILE=1: the time each part of a frame takes, printed every 300 frames (mean and worst, ms).
@@ -187,6 +189,9 @@ pub struct App {
     need: std::collections::HashSet<String>,
     map_used: HashMap<String, u64>,
     map_budget: f64,
+    /// a map larger than this many pixels is shown at half, a quarter... of its resolution
+    map_max_px: usize,
+    pub map_div: HashMap<String, usize>,
     /// maps whose crosses were carried over from the selection's older map; selections Align could not place
     carried: std::collections::HashSet<String>,
     align_failed: std::collections::HashSet<u32>,
@@ -378,6 +383,8 @@ impl App {
             want_full: Default::default(),
             need: Default::default(),
             map_used: HashMap::new(),
+            map_max_px: std::env::var("MC_MAP_MPX").ok().and_then(|v| v.parse::<f64>().ok()).map(|v| (v * 1e6) as usize).unwrap_or(1_000_000_000),
+            map_div: HashMap::new(),
             map_budget: std::env::var("MC_MAP_MB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2500.0) * 1e6,
             carried: Default::default(),
             align_failed: Default::default(),
@@ -507,7 +514,15 @@ impl App {
     pub fn map_of(&self, s: &project::Selection) -> Option<(&Picture, geom::Affine)> {
         let m = s.best_scan()?.map.as_ref()?;
         let raw = self.map_raw.get(m)?;
-        Some((self.maps.get(m)?, s.fix.map(|f| raw.then(&f)).unwrap_or(*raw)))
+        Some((self.maps.get(m)?, self.px_place(m, s.fix.map(|f| raw.then(&f)).unwrap_or(*raw))))
+    }
+
+    /// A placement of the whole map's pixels made one of the map as it is in memory (read at 1/div of its
+    /// resolution when it is very large).
+    pub fn px_place(&self, m: &str, place: geom::Affine) -> geom::Affine {
+        let d = self.map_div.get(m).copied().unwrap_or(1) as f64;
+        let a = place.0;
+        geom::Affine([a[0] * d, a[1] * d, a[2], a[3] * d, a[4] * d, a[5]])
     }
 
     /// Give the camera the exposure and gain last used with the objective on the microscope.
@@ -707,6 +722,8 @@ impl App {
     fn cross_signatures(&self) -> HashMap<u32, String> {
         let smp = self.proj.sample();
         let mut m: HashMap<u32, String> = HashMap::new();
+        // which maps are shown counts too: one shown or hidden, the shown ones are placed together anew
+        m.insert(u32::MAX, smp.selections.iter().filter(|s| s.visible).map(|s| s.id.to_string()).collect::<Vec<_>>().join(","));
         for c in smp.crosses.iter().filter(|c| c.label.is_some() && smp.cross_active(c)) {
             let p = c.raw.unwrap_or(c.at);
             *m.entry(c.sel.unwrap_or(0)).or_default() += &format!("{:?}{:.3},{:.3};", c.label, p[0], p[1]);
@@ -724,7 +741,9 @@ impl App {
             return None;
         }
         let (_, live) = self.live_pic.as_ref()?;
-        let pic = self.maps.get(st.best_scan()?.map.as_ref()?)?;
+        let mname = st.best_scan()?.map.clone()?;
+        let pic = self.maps.get(&mname)?;
+        let pb = &self.px_place(&mname, *pb);
         let boxed = |c: [P2; 4]| geom::Rect { x0: c.iter().map(|q| q[0]).fold(f64::MAX, f64::min), y0: c.iter().map(|q| q[1]).fold(f64::MAX, f64::min), x1: c.iter().map(|q| q[0]).fold(f64::MIN, f64::max), y1: c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) };
         let lb = boxed(live.corners());
         let (w, h) = pic.size();
@@ -758,7 +777,8 @@ impl App {
             return true;
         }
         let with_map: Vec<&project::Selection> = {
-            let mut v: Vec<&project::Selection> = sample.selections.iter().filter(|s| cur(s).is_some_and(|m| self.map_raw.contains_key(&m))).collect();
+            // only the shown maps are placed, onto each other; hidden ones are left as they are
+            let mut v: Vec<&project::Selection> = sample.selections.iter().filter(|s| s.visible && cur(s).is_some_and(|m| self.map_raw.contains_key(&m))).collect();
             v.sort_by_key(|s| s.id);
             v
         };
@@ -784,6 +804,7 @@ impl App {
                 }
             }
             let (pic, rp) = (self.maps.get(&m).unwrap().pyr.clone(), self.map_raw[&m]);
+            let rp = self.px_place(&m, rp);
             let r_um = match (design, &lattice) {
                 (true, _) => 6.5,
                 (false, Some(l)) => (0.15 * l.pitch()[0].min(l.pitch()[1])).min(10.0),
@@ -895,7 +916,7 @@ impl App {
             }
             self.need = [na.map.clone(), nb.map.clone()].into_iter().collect();
             if let (Some(pa), Some(pb)) = (self.maps.get(&na.map), self.maps.get(&nb.map)) {
-                let (ya, yb, ra, rb, ov) = (pa.pyr.clone(), pb.pyr.clone(), na.refp, nb.refp, p.2);
+                let (ya, yb, ra, rb, ov) = (pa.pyr.clone(), pb.pyr.clone(), self.px_place(&na.map, na.refp), self.px_place(&nb.map, nb.refp), p.2);
                 // the same objective: off by the stage's few um; another: by tens
                 let same = state_obj(&smp, na.id) == state_obj(&smp, nb.id);
                 let mm = ov.size()[0].min(ov.size()[1]);
@@ -1329,6 +1350,7 @@ impl App {
             let dir = self.proj.path(&m);
             let tx = self.load_tx.clone();
             let wb = self.proj.wb;
+            let max_px = self.map_max_px;
             std::thread::spawn(move || {
                 let r = (|| -> Result<Loaded, String> {
                     let (w, h, raw, _, _) = scan::load_manifest(&dir)?;
@@ -1336,22 +1358,23 @@ impl App {
                     if !whole {
                         if let Some((mut o, k)) = small {
                             o.balance(wb);
-                            return Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: None });
+                            return Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: None, div: 1 });
                         }
                     }
-                    let (mut img, _, _) = scan::load_map(&dir)?;
+                    let (mut img, _, _, div) = scan::load_map_max(&dir, max_px)?;
                     let (mut o, k) = match small {
                         Some(x) => x,
                         None => {
-                            // made once, kept beside the map
+                            // made once, kept beside the map (its factor counted in the map's full pixels)
                             let (o, k) = scan::make_overview(&img);
+                            let k = k * div as f64;
                             let _ = scan::write_overview(&dir, &o, k);
                             (o, k)
                         }
                     };
                     o.balance(wb);
                     img.balance(wb);
-                    Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: whole.then(|| Arc::new(Pyramid::new(img))) })
+                    Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: whole.then(|| Arc::new(Pyramid::new(img))), div })
                 })();
                 let _ = tx.send((m, r));
             });
@@ -1368,7 +1391,12 @@ impl App {
                     self.overviews.insert(m.clone(), (Picture::new(&format!("o:{m}"), l.over.0, over_place), k));
                     if let Some(p) = l.full {
                         self.map_used.insert(m.clone(), self.frame_no);
-                        self.maps.insert(m.clone(), Picture::new(&m, p, l.raw));
+                        self.map_div.insert(m.clone(), l.div);
+                        if l.div > 1 {
+                            self.message = format!("map {m}: {} x {} px, shown at 1/{} of its resolution (memory; MC_MAP_MPX)", l.size.0, l.size.1, l.div);
+                        }
+                        let place = self.px_place(&m, l.raw);
+                        self.maps.insert(m.clone(), Picture::new(&m, p, place));
                     }
                 }
                 Err(e) => {
@@ -1772,7 +1800,7 @@ impl App {
             let _ = sigs;
             self.auto_since = None;
             // maps never placed (an old project, a scan finished while away) are placed once
-            self.auto_align = self.proj.sample().selections.iter().any(|s| !s.aligned && !s.manual && s.best_scan().is_some());
+            self.auto_align = self.proj.sample().selections.iter().any(|s| s.visible && !s.aligned && !s.manual && s.best_scan().is_some());
             return;
         }
         if sigs != self.cross_sigs {
@@ -2280,7 +2308,7 @@ impl App {
         // nothing half done goes out: stitches finished first, then every map aligned (crosses, overlaps)
         let stitching = self.jobs.iter().filter(|j| !matches!(j.lock().unwrap().phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped)).count();
         // maps not placed yet are placed first (those placed, by Align or by hand, are not touched)
-        let unplaced = self.proj.sample().selections.iter().any(|s| s.export && s.best_scan().is_some() && !s.aligned && !s.manual && !self.align_failed.contains(&s.id));
+        let unplaced = self.proj.sample().selections.iter().any(|s| s.export && s.visible && s.best_scan().is_some() && !s.aligned && !s.manual && !self.align_failed.contains(&s.id));
         if stitching > 0 || unplaced || self.auto_since.is_some() {
             if unplaced {
                 self.auto_align = true;

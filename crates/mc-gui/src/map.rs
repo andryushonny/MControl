@@ -93,7 +93,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for s in sample.selections.iter().rev() {
         if let Some(m) = s.best_scan().and_then(|sc| sc.map.clone()) {
             let (Some(raw), Some(&(w, h))) = (app.map_raw.get(&m).copied(), app.map_size.get(&m)) else { continue };
-            if s.opacity <= 0.004 {
+            if s.opacity <= 0.004 || !s.visible {
                 continue;
             }
             // where the map stands: as stitched, then Align's correction
@@ -107,13 +107,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // from afar its small copy does; closer (a pixel of the copy larger than a screen pixel) the whole
             // map is asked for, and drawn once it is in memory
             let k = app.overviews.get(&m).map(|o| o.1).unwrap_or(1.0);
-            let close = k * place.scale() * view.scale > 1.2;
+            // (a pixel of the copy shown larger than a screen pixel would look soft: the whole map before that)
+            let close = k * place.scale() * view.scale > 0.9;
             if close || app.nudging == Some(s.id) {
                 app.want_full.insert(m.clone());
             }
             match (close, app.maps.get_mut(&m)) {
                 (true, Some(p)) => {
-                    p.to_stage = place;
+                    let d = app.map_div.get(&m).copied().unwrap_or(1) as f64;
+                    let a = place.0;
+                    p.to_stage = geom::Affine([a[0] * d, a[1] * d, a[2], a[3] * d, a[4] * d, a[5]]);
                     p.tint = tint;
                     missing |= p.draw(&ctx, &painter, &view, app.frame_no, &mut budget);
                 }

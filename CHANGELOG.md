@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.50
+- Maps sharp again: the small copy of a map (shown from afar) was kept until one of its pixels was 1.2 screen pixels, so at middle zoom the maps looked soft; the whole map now comes in before a pixel of the copy reaches a screen pixel. A map too large for the memory (above 1000 Mpx, MC_MAP_MPX) is no longer refused (it then stayed soft forever): it is read at half, a quarter... of its resolution, and the status line says so.
+- The box in a card's corner is "shown": off, the map is hidden and left out of placing; the shown maps are placed together, onto each other (again at once when one is shown or hidden). What is exported is chosen in the Export window.
+- Cards can be dragged by the grip left of the name: higher in the list is drawn over the others.
+
 ## 0.6.49
 - Maps placed all together, by least squares: every overlap between two maps is measured on the pictures once (in the background; kept in align_overlaps.json in the project, so nothing is measured twice), and every map's shift is found at once so that the overlaps, the crosses (signed on any map) and the live picture agree best. The order of the maps no longer matters, and an error is spread over all of them instead of being passed down a chain. An overlap that disagrees with the rest (a wrong match) is left out. Maps moved by hand stay put; a map with crosses of its own keeps the turn they give.
 - Test, 3 samples of 100 maps each put 0 to 4 um off: median error 0.014 to 0.024 um, worst 0.031 to 0.063 um (was 0.04 / 0.08 placed one by one); 300 overlaps agree to 0.02 to 0.03 um rms. First time about 100 s for 100 maps, a frame never longer than 6 ms; a new map later: seconds.
