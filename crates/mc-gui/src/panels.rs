@@ -2168,10 +2168,21 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
             for k in 0..n {
                 let has = app.proj.sample().selections[k].best_scan().is_some();
                 let s = &mut app.proj.sample_mut().selections[k];
+                let shown = s.visible;
                 ui.horizontal(|ui| {
-                    changed |= ui.add_enabled(has, egui::Checkbox::new(&mut s.export, &s.name)).on_disabled_hover_text("no stitched map yet").changed();
+                    let mut on = s.export && shown;
+                    if ui.add_enabled(has && shown, egui::Checkbox::new(&mut on, &s.name)).on_disabled_hover_text(if has { "hidden on the map (its box in the card): not exported" } else { "no stitched map yet" }).changed() {
+                        s.export = on;
+                        changed = true;
+                    }
                     if !has {
                         ui.label(RichText::new("no map").weak().size(11.0));
+                    } else if !shown {
+                        ui.label(RichText::new("hidden").weak().size(11.0));
+                    } else if let Some(sc) = s.best_scan() {
+                        // the map that goes out: the one on the map now (picked under the pencil, else the newest)
+                        let round = sc.variant.as_ref().map(|v| format!(", round {}/{}", v.round, v.of)).unwrap_or_default();
+                        ui.label(RichText::new(format!("{} {}{round}", sc.mode.name(), sc.when)).weak().size(11.0));
                     }
                 });
             }
@@ -2179,7 +2190,7 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             if ui.small_button("All").clicked() {
                 for s in app.proj.sample_mut().selections.iter_mut() {
-                    s.export = s.best_scan().is_some();
+                    s.export = s.best_scan().is_some() && s.visible;
                 }
                 changed = true;
             }
@@ -2230,7 +2241,7 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
         });
         ui.separator();
         let busy = app.export.as_ref().is_some_and(|e| e.lock().unwrap().result.is_none());
-        let ticked = app.proj.sample().selections.iter().filter(|s| s.export && s.best_scan().is_some()).count();
+        let ticked = app.proj.sample().selections.iter().filter(|s| s.export && s.visible && s.best_scan().is_some()).count();
         ui.horizontal(|ui| {
             if ui.add_enabled(!busy && ticked > 0 && app.proj.sample().lattice.is_some(), egui::Button::new(RichText::new("Export").strong()).min_size(egui::vec2(110.0, 30.0))).clicked() {
                 go = true;

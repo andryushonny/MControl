@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.54
+- Export takes only what is on the map: shown selections, each with the map shown for it (picked under the pencil, else the newest). A hidden selection ticked for export went out too; hidden, it is left out of placing, so its picture lay beside the others and doubled them. In the Export window a hidden selection is greyed out ("hidden"), and every ticked one shows which of its scans goes out.
+- Checked on test maps (4 overlapping selections, squares overlapping by 20 um, plain and lithography drawings): the pictures in the drawing agree with each other and between neighbouring squares to the pixel.
+
 ## 0.6.53
 - Export: the drawing as DXF or DWG. DWG is made from the DXF by the free ODA File Converter (opendesign.com), if it is installed (found in Program Files\ODA, or MC_ODA), as AutoCAD 2018 DWG with the converter's audit; the pictures stay beside it as before. Without the converter DWG is greyed out and says where to get it; if the conversion fails, the DXF is kept and the export says why.
 

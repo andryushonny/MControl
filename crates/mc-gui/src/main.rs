@@ -2570,7 +2570,9 @@ impl App {
         let mut items = vec![];
         let mut skipped = vec![];
         // every ticked selection with a map: one layer each, all on the same lattice
-        for s in sample.selections.iter().filter(|s| s.export) {
+        // only what is on the map now: shown selections, each with the map shown for it (a hidden one is left out
+        // of placing, so its picture would lie beside the others and double them)
+        for s in sample.selections.iter().filter(|s| s.export && s.visible) {
             match s.best_scan().and_then(|b| b.map.clone()) {
                 // each map is read from the disk by the export itself, one at a time (they need not be in memory).
                 // Whole, not see-through: the drawing's layer transparency does that in AutoCAD. The rectangle
