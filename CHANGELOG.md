@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.56
+- A finished scan or stitch no longer moves its selection to the top of the list: the order (and so what is drawn over what) is only the one you set by dragging.
+- Needs MStitch 0.6.9 (installed by itself): no more "Unable to allocate" on big scans.
+
 ## 0.6.55
 - Needs MStitch 0.6.8 (installed by itself on the next start): at 100x, over mostly bare substrate, MStitch let a pair of frames "match" anywhere within 30 um (dust on the optics, noise), and frames went tens of um off: the map repeated strips of the sample, and the card said "check the stitch: N of M frames apart from the rest". When MStitch is updated, every map with that warning (and every failed one) of the sample on screen is stitched again from its frames by itself.
 

@@ -1763,15 +1763,7 @@ impl App {
                 }
                 // a new map: onto the lattice by itself
                 self.auto_align |= fresh;
-                // a new map goes on top: drawn over the older ones (and first in the list, the export's top layer)
-                if fresh {
-                    for smp in self.proj.samples.iter_mut() {
-                        if let Some(k) = smp.selections.iter().position(|x| x.id == id) {
-                            let sel = smp.selections.remove(k);
-                            smp.selections.insert(0, sel);
-                        }
-                    }
-                }
+                // the list's order is the user's: a new map keeps its selection where it is
             }
             self.changed();
             // the last round of a group: vote
