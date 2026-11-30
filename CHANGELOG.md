@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.11.1
+- MStitchX brought to 0.2.2 at the start: faster on the graphics card; wrong matches over bare substrate and on repeated structures kept out; scans already made can be stitched with it (`python -m mstitchx run <scan folder> --out <folder>`). On the same simulated frames it is truer than MStitch 0.9.1 at the tails (95 % of frames within 0.06 - 0.28 um against 0.07 - 0.44 um; the worst 0.09 - 0.29 um against 0.85 - 1.10 um).
+
 ## 0.11.0
 - MStitchX 0.2: the stitching is neural and runs on the graphics card. XFeat once per frame, LighterGlue on all of a frame's partners in one batch, the sub-pixel measurement (phase correlation, Gauss-Newton on the whole overlap, its four quarters) batched on the card too; keypoints followed through time join the solve; as many partners per frame as fit before the next frame comes (the stream is under 10 frames/s and not steady). The matcher in Settings: Neural (GPU) - the default now -, Phase correlation (GPU), Phase correlation (CPU).
 - Installed by itself into MControl's own Python copy: MStitchX updated to 0.2, torch built for CUDA when there is an NVIDIA card (about 2.5 GB, once), kornia, XFeat's weights. A Python of your own (Settings -> MStitch command) is left alone: put torch with CUDA there yourself (pip install torch --index-url https://download.pytorch.org/whl/cu126).
