@@ -37,6 +37,8 @@ pub const METRICS: &[Metric] = &[
     Metric { key: "mstitch.anchors_given", name: "Crosses given to pin", unit: "", target: None, smaller: false, abs: false, help: "the lattice's crosses around the selection sent to MStitch (anchors.csv); 0: no lattice when stitched" },
     Metric { key: "mstitch.anchors_found", name: "Crosses found in frames", unit: "", target: None, smaller: false, abs: false, help: "cross sightings in the frames (one cross is often in two or four frames)" },
     Metric { key: "mstitch.anchors_used", name: "Crosses pinned", unit: "", target: None, smaller: false, abs: false, help: "sightings pinned, after dropping those far off the others' consensus" },
+    Metric { key: "mstitch.map_found", name: "Frames found in the coarser map", unit: "", target: None, smaller: false, abs: false, help: "frames pinned to the map of a weaker objective (its specks, crystals and crosses)" },
+    Metric { key: "mstitch.design_found", name: "Frames found in the drawing", unit: "", target: None, smaller: false, abs: false, help: "frames pinned where the lithography drawing has the marks they show" },
     Metric { key: "mstitch.pair_rms_px", name: "Pairs after the solve, rms", unit: "px", target: Some(0.2), smaller: true, abs: false, help: "how far overlapping frames stay from their measured offset once all are placed (full-resolution px)" },
     Metric { key: "mstitch.pair_max_px", name: "Pairs after the solve, max", unit: "px", target: Some(0.5), smaller: true, abs: false, help: "the worst pair" },
     Metric { key: "mstitch.ncc_median", name: "Overlap likeness (NCC), median", unit: "", target: Some(0.5), smaller: false, abs: false, help: "how alike overlapping frames are: texture and focus" },

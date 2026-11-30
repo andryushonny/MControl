@@ -163,6 +163,83 @@ pub struct Settings {
     /// a map of the same place by a weaker objective, true to the lattice: every frame found in it is pinned
     /// there (MStitch's reference)
     pub reference: Option<RefMap>,
+    /// the lithography drawing there: every frame showing its marks is pinned where the drawing has them
+    pub design: Option<DesignRef>,
+}
+
+/// The drawing for a stitch: which built-in drawing, drawing um -> this scan's stage um (the lattice, then this
+/// selection's fix undone), the part wanted (this scan's stage um), the resolution to render it at.
+#[derive(Clone, Debug)]
+pub struct DesignRef {
+    pub key: &'static str,
+    pub to_scan: Affine,
+    pub area: Rect,
+    pub um_per_px: f64,
+}
+
+/// reference/design.png (1: substrate, 255: metal) and design.json (kind "design"): the drawing's closed outlines
+/// filled (even-odd: holes stay open), on a grid along this scan's stage axes.
+fn write_design(d: &DesignRef, png: &Path, meta: &Path) -> Result<usize, String> {
+    let mut u = d.um_per_px.max(0.02);
+    let (aw, ah) = (d.area.x1 - d.area.x0, d.area.y1 - d.area.y0);
+    while (aw / u) * (ah / u) > 40e6 {
+        u *= 1.5;
+    }
+    let (w, h) = ((aw / u).ceil() as usize, (ah / u).ceil() as usize);
+    if w < 16 || h < 16 {
+        return Err("nothing to render".into());
+    }
+    // this scan's stage -> drawing, for the outlines wanted
+    let back = d.to_scan.inverse();
+    let c = [[d.area.x0, d.area.y0], [d.area.x1, d.area.y0], [d.area.x0, d.area.y1], [d.area.x1, d.area.y1]].map(|p| back.apply(p));
+    let lo = [c.iter().map(|p| p[0]).fold(f64::MAX, f64::min), c.iter().map(|p| p[1]).fold(f64::MAX, f64::min)];
+    let hi = [c.iter().map(|p| p[0]).fold(f64::MIN, f64::max), c.iter().map(|p| p[1]).fold(f64::MIN, f64::max)];
+    let outlines: Vec<_> = crate::litho::outlines(d.key, lo, hi).into_iter().filter(|o| o.closed && o.pts.len() >= 3).collect();
+    let mut metal = vec![false; w * h];
+    for o in &outlines {
+        // vertices in grid px: pixel (c, r)'s centre is stage (x0 + c u, y0 + r u)
+        let q: Vec<P2> = o.pts.iter().map(|p| {
+            let s = d.to_scan.apply(*p);
+            [(s[0] - d.area.x0) / u, (s[1] - d.area.y0) / u]
+        }).collect();
+        let (x0, x1) = (q.iter().map(|p| p[0]).fold(f64::MAX, f64::min), q.iter().map(|p| p[0]).fold(f64::MIN, f64::max));
+        let (y0, y1) = (q.iter().map(|p| p[1]).fold(f64::MAX, f64::min), q.iter().map(|p| p[1]).fold(f64::MIN, f64::max));
+        let (c0, c1) = (x0.floor().max(0.0) as usize, (x1.ceil() + 1.0).clamp(0.0, w as f64) as usize);
+        let (r0, r1) = (y0.floor().max(0.0) as usize, (y1.ceil() + 1.0).clamp(0.0, h as f64) as usize);
+        for r in r0..r1 {
+            let y = r as f64;
+            // crossings of this row with the outline, then fill between pairs
+            let mut xs: Vec<f64> = vec![];
+            for i in 0..q.len() {
+                let (a, b) = (q[i], q[(i + 1) % q.len()]);
+                if (a[1] > y) != (b[1] > y) {
+                    xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+                }
+            }
+            xs.sort_by(|a, b| a.total_cmp(b));
+            for pair in xs.chunks_exact(2) {
+                let (s0, s1) = ((pair[0].ceil().max(c0 as f64)) as usize, (pair[1].floor() + 1.0).clamp(0.0, c1 as f64) as usize);
+                for c in s0..s1.max(s0) {
+                    if (c as f64) < pair[1] {
+                        metal[r * w + c] ^= true;
+                    }
+                }
+            }
+        }
+    }
+    let n_metal = metal.iter().filter(|m| **m).count();
+    if n_metal == 0 {
+        return Err("no marks of the drawing here".into());
+    }
+    let mut rgba = vec![0u8; w * h * 4];
+    for (i, m) in metal.iter().enumerate() {
+        let g = if *m { 255 } else { 1 };
+        rgba[i * 4..i * 4 + 4].copy_from_slice(&[g, g, g, 255]);
+    }
+    pixels::write_png_rgba(png, w, h, &rgba)?;
+    let j = json!({"kind": "design", "to_stage": [[u, 0.0, d.area.x0], [0.0, u, d.area.y0]], "um_per_px": u, "drawing": d.key});
+    std::fs::write(meta, serde_json::to_vec_pretty(&j).unwrap()).map_err(|e| e.to_string())?;
+    Ok(n_metal)
 }
 
 /// The reference for a stitch: the map's folder, how its stage coordinates go to this scan's (its fix, then this
@@ -435,6 +512,14 @@ fn stitch(s: &Settings, mode: Mode, frames: &Path, map: &Path, job: &Mutex<Job>)
     let rd = frames.join("reference");
     let (rp, rj) = (rd.join("map.png"), rd.join("map.json"));
     let _ = std::fs::remove_dir_all(&rd);
+    if let Some(d) = &s.design {
+        std::fs::create_dir_all(&rd).map_err(|e| e.to_string())?;
+        if let Err(e) = write_design(d, &rd.join("design.png"), &rd.join("design.json")) {
+            let _ = std::fs::remove_file(rd.join("design.png"));
+            let _ = std::fs::remove_file(rd.join("design.json"));
+            job.lock().unwrap().log.push(format!("drawing left out: {e}"));
+        }
+    }
     if let Some(r) = &s.reference {
         std::fs::create_dir_all(&rd).map_err(|e| e.to_string())?;
         if let Err(e) = write_reference(r, &rp, &rj) {
@@ -669,7 +754,7 @@ mod e2e {
         let id = proj.add_selection(rect);
         let mut result: Option<(Rgb, Affine, f64, Vec<Cross>)> = None;
         for mode in [Mode::Quick, Mode::Quality] {
-            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None };
+            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None };
             let base = out.join("scans").join(mode.name());
             let t1 = Instant::now();
             let job = start(link.clone(), id, mode, rect, s, base.join("frames"), base.join("map"));
@@ -833,7 +918,7 @@ mod e2e_lens {
             let id = proj.add_selection(*r);
             let mut ok = None;
             for attempt in 0..4 {
-                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None };
+                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None };
                 let base = out.join(format!("scans/s{n}_{attempt}"));
                 let job = start(link.clone(), id, Mode::Quick, *r, s, base.join("frames"), base.join("map"));
                 match wait_scan(&job) {
@@ -924,7 +1009,7 @@ mod e2e_focus {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let optics = Optics::guess("sim", 0.22, [1296, 972]);
         let rect = Rect::from_corners([0.0, 0.0], [600.0, 400.0], 5.556);
-        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0, reference: None };
+        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None };
         let job = start(link.clone(), 1, Mode::Quick, rect, s, out.join("scan/frames"), out.join("scan/map"));
         loop {
             let j = job.lock().unwrap();
@@ -988,6 +1073,30 @@ mod reference_tests {
         assert!((back[0] - 0.5 - mx as f64).abs() < 1e-6 && (back[1] - 0.5 - my as f64).abs() < 1e-6, "{back:?}");
         let want = (10 + (mx * 7 + my * 3) % 200) as u8;
         assert_eq!(crop.get(5, 7)[0], want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod design_tests {
+    use super::*;
+
+    /// The e-beam drawing's cross (33, 17) rendered round its centre: metal at the centre (the arms cross
+    /// there), substrate in the corners of the window between the arms.
+    #[test]
+    fn a_cross_of_the_drawing_is_metal_at_its_centre() {
+        let d = crate::project::Design::builtins().into_iter().find(|d| d.name.starts_with("E-beam")).unwrap();
+        let c = d.at(33.0, 17.0);
+        let dir = std::env::temp_dir().join(format!("mc_design_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = DesignRef { key: "el", to_scan: Affine::ID, area: Rect { x0: c[0] - 8.0, y0: c[1] - 8.0, x1: c[0] + 8.0, y1: c[1] + 8.0 }, um_per_px: 0.1 };
+        let (png, js) = (dir.join("design.png"), dir.join("design.json"));
+        let n = write_design(&r, &png, &js).unwrap();
+        let img = pixels::read_png(&png).unwrap();
+        assert!(n > 100, "{n}");
+        assert_eq!(img.get(80, 80)[0], 255, "centre");
+        // between the arms, 3 um off both ways
+        assert_eq!(img.get(50, 50)[0], 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

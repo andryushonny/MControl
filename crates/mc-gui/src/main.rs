@@ -1802,7 +1802,32 @@ impl App {
             },
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
             reference: self.reference_for(sel),
+            design: self.design_for(sel),
         }
+    }
+
+    /// The sample's drawing over this selection (built-in drawings only), to pin the frames that show its marks:
+    /// drawing um -> stage by the lattice (cross (i, j) of the drawing at lattice node (i, j)), then this
+    /// selection's fix undone; rendered at twice the camera's pixel.
+    pub fn design_for(&self, sel: &project::Selection) -> Option<scan::DesignRef> {
+        let smp = self.proj.sample();
+        let d = smp.design.as_ref()?;
+        let key = crate::litho::key(&d.name)?;
+        let l = smp.true_lattice()?;
+        // drawing (x, y) -> lattice (1 + (x - ox) / px, 1 + (y - oy) / py) -> stage
+        let (sa, sb) = ([l.a[0] / d.pitch[0], l.a[1] / d.pitch[0]], [l.b[0] / d.pitch[1], l.b[1] / d.pitch[1]]);
+        let o = l.at(1.0 - d.origin[0] / d.pitch[0], 1.0 - d.origin[1] / d.pitch[1]);
+        let to_stage = geom::Affine([sa[0], sb[0], o[0], sa[1], sb[1], o[1]]);
+        let undo = sel.fix.map(|fx| fx.inverse()).unwrap_or(geom::Affine::ID);
+        let opt = self.proj.optics_of(sel);
+        let f = opt.field_um();
+        let r = &sel.rect;
+        Some(scan::DesignRef {
+            key,
+            to_scan: to_stage.then(&undo),
+            area: geom::Rect { x0: r.x0 - f[0], y0: r.y0 - f[1], x1: r.x1 + f[0], y1: r.y1 + f[1] },
+            um_per_px: 2.0 * opt.um_per_px(),
+        })
     }
 
     /// The map to pin this selection's frames to: another shown selection's map of the same place, by an
