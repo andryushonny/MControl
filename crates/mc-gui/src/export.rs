@@ -509,6 +509,72 @@ pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// The ODA File Converter (free, opendesign.com), if installed: it writes DWG. Its folder carries its version
+/// ("C:\Program Files\ODA\ODAFileConverter 25.12.0\"); MC_ODA overrides.
+pub fn oda_converter() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MC_ODA") {
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    let mut found: Vec<PathBuf> = vec![];
+    for root in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(|v| std::env::var(v).ok()) {
+        let oda = Path::new(&root).join("ODA");
+        if let Ok(rd) = std::fs::read_dir(&oda) {
+            for e in rd.flatten() {
+                let exe = e.path().join("ODAFileConverter.exe");
+                if exe.is_file() {
+                    found.push(exe);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    for p in ["/usr/bin/ODAFileConverter", "/usr/local/bin/ODAFileConverter"] {
+        if Path::new(p).is_file() {
+            found.push(PathBuf::from(p));
+        }
+    }
+    // the newest version
+    found.sort();
+    found.pop()
+}
+
+/// The DXF `dxf` made a DWG beside it (AutoCAD 2018, checked by the converter's audit); the DXF then goes.
+pub fn to_dwg(exe: &Path, dxf: &Path) -> Result<PathBuf, String> {
+    let dir = dxf.parent().ok_or("no folder")?;
+    // the converter works folder to folder: the DXF alone in a folder of its own, the DWG back beside the pictures
+    let tmp_in = dir.join(".dwg_in");
+    let tmp_out = dir.join(".dwg_out");
+    let _ = std::fs::remove_dir_all(&tmp_in);
+    let _ = std::fs::remove_dir_all(&tmp_out);
+    std::fs::create_dir_all(&tmp_in).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&tmp_out).map_err(|e| e.to_string())?;
+    let name = dxf.file_name().ok_or("no name")?;
+    std::fs::copy(dxf, tmp_in.join(name)).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(&tmp_in).arg(&tmp_out).arg("ACAD2018").arg("DWG").arg("0").arg("1").arg("*.DXF");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no window
+    }
+    let st = cmd.status().map_err(|e| format!("ODA File Converter: {e}"))?;
+    let made = tmp_out.join(Path::new(name).with_extension("dwg"));
+    let r = if made.is_file() {
+        let dwg = dxf.with_extension("dwg");
+        std::fs::rename(&made, &dwg).or_else(|_| std::fs::copy(&made, &dwg).map(|_| ())).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(dxf);
+        Ok(dwg)
+    } else {
+        // the converter's own report, if it wrote one
+        let log = std::fs::read_dir(&tmp_out).ok().and_then(|rd| rd.flatten().find(|e| e.path().extension().is_some_and(|x| x == "err" || x == "txt"))).and_then(|e| std::fs::read_to_string(e.path()).ok()).unwrap_or_default();
+        Err(format!("no DWG made (exit {:?}) {}", st.code(), log.lines().take(3).collect::<Vec<_>>().join("; ")))
+    };
+    let _ = std::fs::remove_dir_all(&tmp_in);
+    let _ = std::fs::remove_dir_all(&tmp_out);
+    r
+}
+
 /// Show a file (selected) or a folder in the system's file manager. Explorer takes only an absolute path with
 /// back slashes: a relative one, forward slashes or the \\?\ prefix of a canonical path sent it to Documents.
 pub fn reveal(p: &Path) {

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.53
+- Export: the drawing as DXF or DWG. DWG is made from the DXF by the free ODA File Converter (opendesign.com), if it is installed (found in Program Files\ODA, or MC_ODA), as AutoCAD 2018 DWG with the converter's audit; the pictures stay beside it as before. Without the converter DWG is greyed out and says where to get it; if the conversion fails, the DXF is kept and the export says why.
+
 ## 0.6.52
 - Export: the pictures were there but hard to see in TrueView: every selection's layer was written 70 % transparent (the default since the export window came), the pictures at 30 % over a black background. Now 0 % by default (the old setting is not carried over); it can still be set in the Export window. The drawing also opens on its content: the header's extents and the opening view are set to what the drawing holds (the view was a 1000-unit square at 0, 0, which in microns showed little of it).
 - Open folder (after an export) opens the export's folder with drawing.dxf selected: Explorer was given the path with forward slashes and opened Documents instead. More > Open project folder.

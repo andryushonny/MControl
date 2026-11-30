@@ -2206,6 +2206,18 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
             ui.label("Squares overlap, um");
             changed |= ui.add(egui::Slider::new(&mut sc.export_pad_um, 0.0..=200.0)).on_hover_text("each square's picture reaches this far past its crosses; 0: edge to edge").changed();
             ui.end_row();
+            ui.label("Drawing");
+            ui.horizontal(|ui| {
+                changed |= ui.selectable_value(&mut sc.export_dwg, false, "DXF").changed();
+                let oda = crate::export::oda_converter();
+                let r = ui.add_enabled(oda.is_some() || sc.export_dwg, egui::Button::selectable(sc.export_dwg, "DWG"));
+                let r = if oda.is_some() { r.on_hover_text("AutoCAD's own format, made from the DXF by the ODA File Converter (AutoCAD 2018 DWG)") } else { r.on_disabled_hover_text("needs the free ODA File Converter (opendesign.com, ODA File Converter for Windows): install it, and DWG becomes available") };
+                if r.clicked() {
+                    sc.export_dwg = true;
+                    changed = true;
+                }
+            });
+            ui.end_row();
             ui.label("Save as");
             ui.horizontal(|ui| {
                 changed |= ui.selectable_value(&mut sc.export_zip, false, "Folder").changed();

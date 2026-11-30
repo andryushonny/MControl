@@ -2604,6 +2604,10 @@ impl App {
         self.act("export", json!({"selections": names.join(", "), "dir": out.strip_prefix(&self.proj.folder).unwrap_or(&out).display().to_string()}));
         // the lab journal, with the Python that runs MStitch (it has matplotlib and reportlab)
         let (scale, zip_only) = (self.proj.scan.export_scale.clamp(1, 8) as f64, self.proj.scan.export_zip);
+        let dwg = if self.proj.scan.export_dwg { export::oda_converter() } else { None };
+        if self.proj.scan.export_dwg && dwg.is_none() {
+            self.message = "DWG needs the free ODA File Converter (opendesign.com): not found, the drawing is written as DXF".into();
+        }
         let wb = self.proj.wb;
         let journal = self.proj.scan.journal.then(|| {
             let parts = mstitch_setup::split(&self.proj.scan.mstitch);
@@ -2630,8 +2634,15 @@ impl App {
                     st.lock().unwrap().done = k + 1;
                 }
                 st.lock().unwrap().stage = "drawing".into();
-                let path = out.join("drawing.dxf");
+                let mut path = out.join("drawing.dxf");
                 export::write_dxf(&path, &lat, orient, &layers, &extent)?;
+                if let Some(exe) = &dwg {
+                    st.lock().unwrap().stage = "DWG".into();
+                    match export::to_dwg(exe, &path) {
+                        Ok(p) => path = p,
+                        Err(e) => st.lock().unwrap().stage = format!("DWG: {e}; the DXF is kept"),
+                    }
+                }
                 if let Some((py, folder, sample)) = &journal {
                     st.lock().unwrap().stage = "lab journal".into();
                     if let Err(e) = crate::journal::write(py, folder, &out, *sample) {
