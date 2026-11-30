@@ -2590,7 +2590,18 @@ impl App {
             self.message = "nothing to export: tick the selections to export (the box in each card's corner); each needs a stitched map".into();
             return;
         }
-        let out = self.proj.path(&format!("export/{}_{}", export::layer_name(&sample.name), now_text().replace([':', ' '], "-")));
+        // under the name set in the export window (the same name: the old export replaced), else sample and time
+        let named: String = self.proj.scan.export_name.trim().chars().map(|c| if c.is_alphanumeric() || "-_() ".contains(c) { c } else { '_' }).collect();
+        let named = named.trim().to_string();
+        let out = if named.is_empty() {
+            self.proj.path(&format!("export/{}_{}", export::layer_name(&sample.name), now_text().replace([':', ' '], "-")))
+        } else {
+            let out = self.proj.path(&format!("export/{named}"));
+            // the old one goes first: no stale squares of a selection no longer ticked
+            let _ = std::fs::remove_dir_all(&out);
+            let _ = std::fs::remove_file(out.with_extension("zip"));
+            out
+        };
         // the ticked selections together: one drawing, a layer each (they may overlap: the overlap shows how
         // well they agree)
         let extent = items.iter().skip(1).fold(items[0].2, |r, it| r.union(&it.2));

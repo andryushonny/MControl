@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.57
+- Export: a Name for the folder (or .zip) under export/. The same name again replaces the old export (its folder is cleared first, so no stale squares stay), so exports no longer pile up on the disk. Empty: a new name each time, sample and time, as before.
+- Export: Layer opacity instead of transparency (100: solid; 10: nearly see-through). The drawing is the same, AutoCAD's layer transparency is 100 minus it.
+
 ## 0.6.56
 - A finished scan or stitch no longer moves its selection to the top of the list: the order (and so what is drawn over what) is only the one you set by dragging.
 - Needs MStitch 0.6.9 (installed by itself): no more "Unable to allocate" on big scans.

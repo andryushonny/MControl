@@ -795,8 +795,12 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Export overlap, um");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.export_pad_um, 0.0..=200.0)).on_hover_text("each exported square's picture reaches this far past its crosses, so neighbours overlap; 0: edge to edge").changed();
             ui.end_row();
-            ui.label("Export transparency, %");
-            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.export_transparency, 0..=90)).on_hover_text("AutoCAD's layer transparency of each selection's layer (changeable there)").changed();
+            ui.label("Export opacity, %");
+            let mut op = 100 - app.proj.scan.export_transparency.min(90);
+            if ui.add(egui::Slider::new(&mut op, 10..=100)).on_hover_text("how opaque each selection's layer is in AutoCAD (100: solid; its layer transparency is 100 minus this, changeable there)").changed() {
+                app.proj.scan.export_transparency = 100 - op;
+                changed = true;
+            }
             ui.end_row();
             ui.label("Entity classes");
             ui.vertical(|ui| {
@@ -2211,8 +2215,12 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
                 }
             });
             ui.end_row();
-            ui.label("Layer transparency, %");
-            changed |= ui.add(egui::Slider::new(&mut sc.export_transparency, 0..=90)).on_hover_text("AutoCAD's transparency of each selection's layer (changeable there); the pictures themselves are whole").changed();
+            ui.label("Layer opacity, %");
+            let mut op = 100 - sc.export_transparency.min(90);
+            if ui.add(egui::Slider::new(&mut op, 10..=100)).on_hover_text("how opaque each selection's layer is in AutoCAD (100: solid; its layer transparency is 100 minus this, changeable there); the pictures themselves are whole").changed() {
+                sc.export_transparency = 100 - op;
+                changed = true;
+            }
             ui.end_row();
             ui.label("Squares overlap, um");
             changed |= ui.add(egui::Slider::new(&mut sc.export_pad_um, 0.0..=200.0)).on_hover_text("each square's picture reaches this far past its crosses; 0: edge to edge").changed();
@@ -2233,6 +2241,15 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 changed |= ui.selectable_value(&mut sc.export_zip, false, "Folder").changed();
                 changed |= ui.selectable_value(&mut sc.export_zip, true, "Zip archive").on_hover_text("one .zip instead of the folder (to send)").changed();
+            });
+            ui.end_row();
+            ui.label("Name");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::TextEdit::singleline(&mut sc.export_name).desired_width(200.0).hint_text("sample_date-time (new each time)")).on_hover_text("the folder (or .zip) under export/; the same name again overwrites it, so old exports do not pile up").changed();
+                if !sc.export_name.trim().is_empty() && ui.small_button("✕").on_hover_text("back to a new name each time").clicked() {
+                    sc.export_name.clear();
+                    changed = true;
+                }
             });
             ui.end_row();
             ui.label("Lab journal");
