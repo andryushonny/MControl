@@ -160,6 +160,53 @@ pub struct Settings {
     pub anchors: Vec<P2>,
     /// how far around each place MStitch looks for the cross (um)
     pub anchor_radius_um: f64,
+    /// a map of the same place by a weaker objective, true to the lattice: every frame found in it is pinned
+    /// there (MStitch's reference)
+    pub reference: Option<RefMap>,
+}
+
+/// The reference for a stitch: the map's folder, how its stage coordinates go to this scan's (its fix, then this
+/// selection's fix undone), and the part of it wanted (this scan's stage coordinates).
+#[derive(Clone, Debug)]
+pub struct RefMap {
+    pub dir: PathBuf,
+    pub to_scan: Affine,
+    pub area: Rect,
+}
+
+/// reference/map.png (grey, 0: no picture) and map.json (to_stage: its px -> this scan's stage um) in the frames'
+/// folder: the part of the reference map over `area`.
+fn write_reference(r: &RefMap, png: &Path, meta: &Path) -> Result<(), String> {
+    let (img, to_stage, _, div) = load_map_max(&r.dir, 400_000_000)?;
+    // px of the map as read (1/div of the full one; a pixel covers [k, k+1)) -> full px -> its stage -> this
+    // scan's stage
+    let d = div as f64;
+    let read_to_full = Affine([d, 0.0, 0.0, 0.0, d, 0.0]);
+    let to_scan = read_to_full.then(&to_stage).then(&r.to_scan);
+    let back = to_scan.inverse();
+    let c = [[r.area.x0, r.area.y0], [r.area.x1, r.area.y0], [r.area.x0, r.area.y1], [r.area.x1, r.area.y1]].map(|p| back.apply(p));
+    let x0 = c.iter().map(|p| p[0]).fold(f64::MAX, f64::min).floor().max(0.0) as usize;
+    let y0 = c.iter().map(|p| p[1]).fold(f64::MAX, f64::min).floor().max(0.0) as usize;
+    let x1 = (c.iter().map(|p| p[0]).fold(f64::MIN, f64::max).ceil().max(0.0) as usize).min(img.w);
+    let y1 = (c.iter().map(|p| p[1]).fold(f64::MIN, f64::max).ceil().max(0.0) as usize).min(img.h);
+    if x1 <= x0 + 16 || y1 <= y0 + 16 {
+        return Err("the reference map does not cover this scan".into());
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get(x0 + x, y0 + y);
+            // grey, 0 only where the map has no picture
+            let g = if p == [0, 0, 0] { 0 } else { ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3).max(1) as u8 };
+            rgba[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[g, g, g, 255]);
+        }
+    }
+    pixels::write_png_rgba(png, w, h, &rgba)?;
+    // MStitch counts a pixel at its centre (pixel k at k): half a pixel on
+    let a = Affine([1.0, 0.0, x0 as f64 + 0.5, 0.0, 1.0, y0 as f64 + 0.5]).then(&to_scan).0;
+    let j = json!({"to_stage": [[a[0], a[1], a[2]], [a[3], a[4], a[5]]], "um_per_px": to_scan.scale(), "map": r.dir.display().to_string()});
+    std::fs::write(meta, serde_json::to_vec_pretty(&j).unwrap()).map_err(|e| e.to_string())
 }
 
 /// Scan `rect` into `frames_dir`, then stitch into `map_dir`. Runs on its own thread.
@@ -382,6 +429,18 @@ fn stitch(s: &Settings, mode: Mode, frames: &Path, map: &Path, job: &Mutex<Job>)
             t += &format!("{:.4},{:.4},{:.2}\n", p[0], p[1], s.anchor_radius_um);
         }
         std::fs::write(&anchors, t).map_err(|e| e.to_string())?;
+    }
+    // the reference map: frames found in it are pinned there (MStitch 0.7+; older ones leave the files alone)
+    // (a folder of its own: MStitch takes every .json beside the frames for a frame)
+    let rd = frames.join("reference");
+    let (rp, rj) = (rd.join("map.png"), rd.join("map.json"));
+    let _ = std::fs::remove_dir_all(&rd);
+    if let Some(r) = &s.reference {
+        std::fs::create_dir_all(&rd).map_err(|e| e.to_string())?;
+        if let Err(e) = write_reference(r, &rp, &rj) {
+            let _ = std::fs::remove_file(&rp);
+            job.lock().unwrap().log.push(format!("reference map left out: {e}"));
+        }
     }
     // quotes keep a path with spaces together ("C:\\Users\\A B\\...\\python.exe" -m mstitch)
     let all = crate::mstitch_setup::split(&s.mstitch);
@@ -610,7 +669,7 @@ mod e2e {
         let id = proj.add_selection(rect);
         let mut result: Option<(Rgb, Affine, f64, Vec<Cross>)> = None;
         for mode in [Mode::Quick, Mode::Quality] {
-            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None };
             let base = out.join("scans").join(mode.name());
             let t1 = Instant::now();
             let job = start(link.clone(), id, mode, rect, s, base.join("frames"), base.join("map"));
@@ -774,7 +833,7 @@ mod e2e_lens {
             let id = proj.add_selection(*r);
             let mut ok = None;
             for attempt in 0..4 {
-                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0 };
+                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None };
                 let base = out.join(format!("scans/s{n}_{attempt}"));
                 let job = start(link.clone(), id, Mode::Quick, *r, s, base.join("frames"), base.join("map"));
                 match wait_scan(&job) {
@@ -865,7 +924,7 @@ mod e2e_focus {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let optics = Optics::guess("sim", 0.22, [1296, 972]);
         let rect = Rect::from_corners([0.0, 0.0], [600.0, 400.0], 5.556);
-        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0 };
+        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0, reference: None };
         let job = start(link.clone(), 1, Mode::Quick, rect, s, out.join("scan/frames"), out.join("scan/map"));
         loop {
             let j = job.lock().unwrap();
@@ -885,5 +944,50 @@ mod e2e_focus {
         assert_eq!(zs.len(), j.done);
         assert!(zs.iter().all(|z| z.abs() <= 2.5), "{zs:?}");
         assert!(std::fs::read_to_string(out.join("surface.csv")).unwrap().lines().count() == zs.len() + 1);
+    }
+}
+
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    /// A map's crop written as MStitch's reference: a pixel's centre goes where the map has it.
+    #[test]
+    fn reference_png_and_json_agree_with_the_map() {
+        let dir = std::env::temp_dir().join(format!("mc_ref_{}", std::process::id()));
+        let map = dir.join("map");
+        std::fs::create_dir_all(map.join("tiles")).unwrap();
+        let (w, h) = (200usize, 120usize);
+        let mut rgb = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (10 + (x * 7 + y * 3) % 200) as u8;
+                rgb[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        pixels::write_png_rgba(&map.join("tiles/0.png"), w, h, &rgb).unwrap();
+        // MStitch's stage_from_px: pixel k (centre) -> stage; 0.5 um/px, turned a little
+        let m = json!({"size": [w, h], "um_per_px": 0.5, "stage_from_px": [[0.5, 0.01, 100.0], [-0.01, -0.5, 50.0]],
+                       "tiles": [{"file": "tiles/0.png", "x": 0, "y": 0}]});
+        std::fs::write(map.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        let fix = Affine([1.0, 0.0, 3.0, 0.0, 1.0, -2.0]);
+        let r = RefMap { dir: map.clone(), to_scan: fix, area: Rect { x0: 120.0, y0: 0.0, x1: 160.0, y1: 40.0 } };
+        let (png, js) = (dir.join("map.png"), dir.join("map.json"));
+        write_reference(&r, &png, &js).unwrap();
+        let j: Value = serde_json::from_slice(&std::fs::read(&js).unwrap()).unwrap();
+        let t = &j["to_stage"];
+        let a: Vec<f64> = (0..2).flat_map(|i| (0..3).map(move |k| (i, k))).map(|(i, k)| t[i][k].as_f64().unwrap()).collect();
+        let crop = pixels::read_png(&png).unwrap();
+        // a crop pixel (centre, MStitch's way) -> stage, against the map's own pixel there
+        let (u, v) = (5.0, 7.0);
+        let st = [a[0] * u + a[1] * v + a[2], a[3] * u + a[4] * v + a[5]];
+        let (_, to_stage, _, _) = load_map_max(&map, usize::MAX).unwrap();
+        let back = to_stage.then(&fix).inverse().apply(st); // MControl px coordinates: centre at k + 1/2
+        let (mx, my) = ((back[0] - 0.5).round() as usize, (back[1] - 0.5).round() as usize);
+        assert!((back[0] - 0.5 - mx as f64).abs() < 1e-6 && (back[1] - 0.5 - my as f64).abs() < 1e-6, "{back:?}");
+        let want = (10 + (mx * 7 + my * 3) % 200) as u8;
+        assert_eq!(crop.get(5, 7)[0], want);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

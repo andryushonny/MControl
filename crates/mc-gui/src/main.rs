@@ -1801,7 +1801,42 @@ impl App {
                 self.anchors_for(sel).into_iter().map(|p| back.map_or(p, |b| b.apply(p))).collect()
             },
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
+            reference: self.reference_for(sel),
         }
+    }
+
+    /// The map to pin this selection's frames to: another shown selection's map of the same place, by an
+    /// objective at least twice as coarse (so each of its frames held crosses and it sits true on the lattice),
+    /// placed (aligned or moved by hand), covering the most of this selection. Its stage coordinates go to this
+    /// scan's by its fix, then this selection's fix undone.
+    pub fn reference_for(&self, sel: &project::Selection) -> Option<scan::RefMap> {
+        let own = self.proj.optics_of(sel).um_per_px();
+        let r = &sel.rect;
+        let f = self.proj.optics_of(sel).field_um();
+        // the selection's rectangle is where it was scanned (this scan's stage coordinates); compared with the
+        // others where it stands now (moved by its fix)
+        let want = geom::Rect { x0: r.x0 - f[0], y0: r.y0 - f[1], x1: r.x1 + f[0], y1: r.y1 + f[1] };
+        let c0 = r.center();
+        let ds = sel.fix.map(|fx| geom::sub(fx.apply(c0), c0)).unwrap_or([0.0, 0.0]);
+        let now = geom::Rect { x0: want.x0 + ds[0], y0: want.y0 + ds[1], x1: want.x1 + ds[0], y1: want.y1 + ds[1] };
+        let cover = |o: &geom::Rect| ((now.x1.min(o.x1) - now.x0.max(o.x0)).max(0.0)) * ((now.y1.min(o.y1) - now.y0.max(o.y0)).max(0.0));
+        let best = self.proj.sample().selections.iter()
+            .filter(|o| o.id != sel.id && o.visible && (o.aligned || o.manual) && !self.align_failed.contains(&o.id))
+            .filter(|o| self.proj.optics_of(o).um_per_px() >= 2.0 * own)
+            .filter_map(|o| {
+                let m = o.best_scan()?.map.clone()?;
+                // where its map stands now (its fix moves its rectangle with it)
+                let c0 = o.rect.center();
+                let d = o.fix.map(|fx| geom::sub(fx.apply(c0), c0)).unwrap_or([0.0, 0.0]);
+                let at = geom::Rect { x0: o.rect.x0 + d[0], y0: o.rect.y0 + d[1], x1: o.rect.x1 + d[0], y1: o.rect.y1 + d[1] };
+                let c = cover(&at);
+                (c > 0.25 * (r.x1 - r.x0) * (r.y1 - r.y0)).then_some((c, o, m))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let (_, o, m) = best;
+        let undo = sel.fix.map(|fx| fx.inverse()).unwrap_or(geom::Affine::ID);
+        let to_scan = o.fix.unwrap_or(geom::Affine::ID).then(&undo);
+        Some(scan::RefMap { dir: self.proj.path(&m), to_scan, area: want })
     }
 
     /// The lattice's crosses around a selection (half a field more on each side), at their true places.
