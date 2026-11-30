@@ -2054,12 +2054,14 @@ impl App {
 
     /// The scans whose stitching failed, stitched again (a newer MStitch came).
     pub fn restitch_failed(&mut self) {
-        let ids: Vec<u32> = self.proj.sample().selections.iter().filter(|s| s.scans.last().is_some_and(|sc| sc.map.is_none() && !sc.frames.is_empty())).map(|s| s.id).collect();
+        // failed, or with frames far from the rest (MStitch before 0.6.8 let a pair over bare substrate match
+        // anywhere: the map repeated strips of the sample)
+        let ids: Vec<u32> = self.proj.sample().selections.iter().filter(|s| s.scans.last().is_some_and(|sc| !sc.frames.is_empty() && (sc.map.is_none() || sc.note.contains("apart from the rest")))).map(|s| s.id).collect();
         for id in &ids {
             self.restitch(*id);
         }
         if !ids.is_empty() {
-            self.message = format!("{}: {} failed map(s) stitched again", self.mstitch_note, ids.len());
+            self.message = format!("{}: {} map(s) stitched again (failed, or frames apart from the rest)", self.mstitch_note, ids.len());
         }
     }
 

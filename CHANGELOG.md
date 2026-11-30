@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.55
+- Needs MStitch 0.6.8 (installed by itself on the next start): at 100x, over mostly bare substrate, MStitch let a pair of frames "match" anywhere within 30 um (dust on the optics, noise), and frames went tens of um off: the map repeated strips of the sample, and the card said "check the stitch: N of M frames apart from the rest". When MStitch is updated, every map with that warning (and every failed one) of the sample on screen is stitched again from its frames by itself.
+
 ## 0.6.54
 - Export takes only what is on the map: shown selections, each with the map shown for it (picked under the pencil, else the newest). A hidden selection ticked for export went out too; hidden, it is left out of placing, so its picture lay beside the others and doubled them. In the Export window a hidden selection is greyed out ("hidden"), and every ticked one shows which of its scans goes out.
 - Checked on test maps (4 overlapping selections, squares overlapping by 20 um, plain and lithography drawings): the pictures in the drawing agree with each other and between neighbouring squares to the pixel.
