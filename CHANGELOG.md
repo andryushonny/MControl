@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.58
+- Crosses steer the frames again while stitching (MStitch 0.6.10, installed by itself): over bare substrate a frame has nothing to match and was held only by the stage, some 0.5 - 1 um off at 100x, so distances between objects across a map, and between maps, were off by as much (the lattice fit said ~1 um rms). Now each frame with a cross is put where the lithography says; where overlaps hold objects, the overlaps still decide. The pins keep only the map's shape: the map is still placed as a whole by the alignment, so no seam is torn to reach a cross. Old maps: Stitch again (pencil) to get it.
+
 ## 0.6.57
 - Export: a Name for the folder (or .zip) under export/. The same name again replaces the old export (its folder is cleared first, so no stale squares stay), so exports no longer pile up on the disk. Empty: a new name each time, sample and time, as before.
 - Export: Layer opacity instead of transparency (100: solid; 10: nearly see-through). The drawing is the same, AutoCAD's layer transparency is 100 minus it.

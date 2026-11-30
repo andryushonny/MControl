@@ -1791,9 +1791,15 @@ impl App {
                 focus::Settings { on: sc.autofocus && marks.is_empty(), drop: sc.focus_drop, max_um: sc.focus_max_um, settle_ms: 0.0, window_um: sc.focus_window_um, mode: sc.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective), marks, coarse_um: sc.focus_coarse_um, fine_um: sc.focus_fine_um, every: sc.focus_every, gate: sc.focus_gate, retries: sc.focus_retries, ask: sc.focus_ask }
             },
             surface: Some(self.proj.path("surface.csv")),
-            // crosses do not pull frames: a map is stitched by its frames' overlaps alone (every distance as the
-            // frames show it), and placed as a whole afterwards
-            anchors: vec![],
+            // the lattice's crosses steer the frames gently (MStitch 0.6.10+): where overlaps are sure (objects in
+            // them) the overlaps decide; over bare substrate, where a frame is held by nothing but the stage (some
+            // 0.5 - 1 um at 100x), its crosses put it where the lithography says, so distances across the map are
+            // the drawing's. Given where this map's frames are (its fix undone); MStitch takes out the common
+            // offset, so the map is still placed as a whole afterwards
+            anchors: {
+                let back = sel.fix.map(|f| f.inverse());
+                self.anchors_for(sel).into_iter().map(|p| back.map_or(p, |b| b.apply(p))).collect()
+            },
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
         }
     }
