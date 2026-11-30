@@ -134,6 +134,10 @@ pub struct Job {
     pub scan_s: Option<f64>,
     /// when stitching began
     pub stitch_at: Option<Instant>,
+    /// MStitchX: its requests for the operator's side (reshoot a region), its last status, its live preview
+    pub requests: Vec<Value>,
+    pub x_status: Option<Value>,
+    pub preview: Option<PathBuf>,
 }
 
 impl Job {
@@ -167,9 +171,38 @@ pub struct Settings {
     pub design: Option<DesignRef>,
     /// frames averaged at every place
     pub average: usize,
+    /// the live stitcher MStitchX instead of MStitch: its command, matcher, and the snake's step along a row
+    /// (motor steps; rows alternate X+ / X-)
+    pub x: Option<XCfg>,
     /// the drawing for MStitch to find and name the crosses on the frames and solve every frame in the
     /// drawing's coordinates (reference/drawing.json)
     pub drawing: Option<DrawingRef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct XCfg {
+    pub cmd: String,
+    pub matcher: String,
+    pub col_steps: usize,
+}
+
+/// The snake for MStitchX: rows along X as `plan` puts them (the overlap across rows), frames along each row
+/// every `col_steps` motor steps, every other row run X- (its frames in reverse order).
+pub fn plan_snake(rect: &Rect, optics: &Optics, overlap: f64, step_um: f64, col_steps: usize) -> Vec<Vec<P2>> {
+    let f = optics.inner_field_um();
+    let base = plan(rect, optics, overlap, step_um);
+    let pitch = step_um * col_steps.max(1) as f64;
+    let (a, b) = (rect.x0 + f[0] / 2.0, (rect.x1 - f[0] / 2.0).max(rect.x0 + f[0] / 2.0));
+    let n = ((b - a) / pitch).ceil() as usize + 1;
+    let xs: Vec<f64> = (0..n).map(|k| snap_step(a + k as f64 * pitch, step_um)).collect();
+    base.iter().enumerate().map(|(j, row)| {
+        let y = row[0][1];
+        let mut r: Vec<P2> = xs.iter().map(|&x| [x, y]).collect();
+        if j % 2 == 1 {
+            r.reverse();
+        }
+        r
+    }).collect()
 }
 
 /// The drawing for MStitch: which built-in drawing and its lattice, the part wanted (drawing um), and where
@@ -322,9 +355,10 @@ fn write_reference(r: &RefMap, png: &Path, meta: &Path) -> Result<(), String> {
 
 /// Scan `rect` into `frames_dir`, then stitch into `map_dir`. Runs on its own thread.
 pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Settings, frames_dir: PathBuf, map_dir: PathBuf) -> Arc<Mutex<Job>> {
-    let rows = match &s.variant {
-        Some(v) => plan_variant(&rect, &s.optics, v, s.step_um),
-        None => plan(&rect, &s.optics, s.overlap, s.step_um),
+    let rows = match (&s.x, &s.variant) {
+        (Some(x), _) => plan_snake(&rect, &s.optics, s.overlap, s.step_um, x.col_steps),
+        (None, Some(v)) => plan_variant(&rect, &s.optics, v, s.step_um),
+        (None, None) => plan(&rect, &s.optics, s.overlap, s.step_um),
     };
     let total = rows.iter().map(|r| r.len()).sum();
     let job = Arc::new(Mutex::new(Job {
@@ -345,16 +379,42 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
         ask: None,
         scan_s: None,
         stitch_at: None,
+        requests: vec![],
+        x_status: None,
+        preview: None,
     }));
     let j2 = job.clone();
     std::thread::Builder::new()
         .name("scan".into())
         .spawn(move || {
-            let r = run(&link, &j2, &rows, &s, &frames_dir).and_then(|_| {
+            // MStitchX: started with the scan, fed every frame as it is saved, its map at the end
+            let mut x = s.x.as_ref().and_then(|xc| match crate::stitchx::XProc::spawn(&xc.cmd, j2.clone(), link.clone()) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    j2.lock().unwrap().log.push(format!("{e}: MStitch will stitch after the scan"));
+                    None
+                }
+            });
+            if let (Some(p), Some(xc)) = (&x, &s.x) {
+                let z = s.optics.zoom();
+                let (w, h) = (s.optics.frame[0] as usize, s.optics.frame[1] as usize);
+                // how far the stage may miss: from the objective's profile when it has one, else 5 um (what MStitch assumes)
+                let rep = s.optics.profile_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice::<Value>(&d).ok()).and_then(|v| v["repeatability_um"].as_f64()).unwrap_or(5.0);
+                let sess = crate::stitchx::session(w, h, s.optics.m, z, rep);
+                p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": sess, "matcher": xc.matcher,
+                               "selection": selection, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]}));
+            }
+            let r = run(&link, &j2, &rows, &s, &frames_dir, x.as_ref()).and_then(|_| {
                 {
                     let mut j = j2.lock().unwrap();
                     j.phase = Phase::Stitching;
                     j.stitch_at = Some(Instant::now());
+                }
+                if let Some(p) = x.as_mut() {
+                    match p.finish(std::time::Duration::from_secs(1800)) {
+                        Some((m, _)) if m.join("manifest.json").exists() => return Ok(()),
+                        _ => j2.lock().unwrap().log.push("MStitchX gave no map: MStitch stitches it".into()),
+                    }
                 }
                 stitch(&s, mode, &frames_dir, &map_dir, &j2)
             });
@@ -390,6 +450,9 @@ pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, ma
         ask: None,
         scan_s: Some(0.0),
         stitch_at: Some(Instant::now()),
+        requests: vec![],
+        x_status: None,
+        preview: None,
     }));
     let j2 = job.clone();
     std::thread::Builder::new()
@@ -406,7 +469,7 @@ pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, ma
     job
 }
 
-fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path) -> Result<(), String> {
+fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path, x: Option<&crate::stitchx::XProc>) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let scan_dir = dir.parent().unwrap_or(dir);
     let tag = scan_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -417,9 +480,11 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
         // a row is one block: nothing from another client gets between its frames
         link.call(json!({"cmd": "begin"}))?;
         let r = (|| -> Result<(), String> {
-            // approach from the same side every time: back in x (and in y before the first row)
+            // approach every row from its own side (a row run X- from the right): back in x along the row's
+            // direction (and in y before the first row), so the backlash is taken up before its first frame
+            let sgn = if row.len() > 1 && row[1][0] < row[0][0] { -1.0 } else { 1.0 };
             let back_y = if j == 0 { s.back_um } else { 0.0 };
-            link.call(json!({"cmd": "goto", "x": row[0][0] - s.back_um, "y": row[0][1] - back_y}))?;
+            link.call(json!({"cmd": "goto", "x": row[0][0] - sgn * s.back_um, "y": row[0][1] - back_y}))?;
             for (i, p) in row.iter().enumerate() {
                 if job.lock().unwrap().stop {
                     return Err("stopped".into());
@@ -491,6 +556,7 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
                 }
                 meta["row"] = json!(j);
                 meta["col"] = json!(i);
+                meta["dir"] = json!(sgn as i32);
                 meta["plan_um"] = json!(p);
                 meta["sharpness"] = json!(shot.sharpness);
                 if mag != 1.0 {
@@ -500,7 +566,14 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
                     meta["undistorted_k"] = json!(s.optics.k);
                     meta["undistorted_zoom"] = json!(s.optics.zoom());
                 }
-                sensor.save(&meta, &dir.join(format!("r{j:03}_c{i:03}"))).map_err(|e| e.to_string())?;
+                let stem = dir.join(format!("r{j:03}_c{i:03}"));
+                sensor.save(&meta, &stem).map_err(|e| e.to_string())?;
+                if let Some(p) = x {
+                    let mut m = meta.clone();
+                    m["id"] = json!(j * 100_000 + i);
+                    m["fmt"] = json!(sensor.fmt);
+                    p.send(&json!({"type": "frame", "path": crate::stitchx::frame_path(&stem), "meta": m}));
+                }
                 let mut thumb = sensor.rgb(4);
                 thumb.balance(s.wb);
                 let thumb = Arc::new(thumb);
@@ -831,7 +904,7 @@ mod e2e {
         let id = proj.add_selection(rect);
         let mut result: Option<(Rgb, Affine, f64, Vec<Cross>)> = None;
         for mode in [Mode::Quick, Mode::Quality] {
-            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None, average: 1, drawing: None };
+            let s = Settings { variant: None, optics: proj.optics().clone(), overlap: if mode == Mode::Quick { 0.25 } else { 0.35 }, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0, 1.0, 1.0], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None, average: 1, drawing: None, x: None };
             let base = out.join("scans").join(mode.name());
             let t1 = Instant::now();
             let job = start(link.clone(), id, mode, rect, s, base.join("frames"), base.join("map"));
@@ -995,7 +1068,7 @@ mod e2e_lens {
             let id = proj.add_selection(*r);
             let mut ok = None;
             for attempt in 0..4 {
-                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None, average: 1, drawing: None };
+                let s = Settings { variant: None, optics: proj.optics().clone(), overlap: 0.35, settle_ms: 0.0, back_um: 20.0, step_um: proj.step_um, mstitch: std::env::var("MC_MSTITCH").unwrap_or_else(|_| "python -m mstitch".into()), wb: [1.0; 3], focus: crate::focus::Settings::plain(false, 0.7, 100.0, 0.0, crate::focus::Mode::Precise, 9.0, vec![]), surface: None, anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None, average: 1, drawing: None, x: None };
                 let base = out.join(format!("scans/s{n}_{attempt}"));
                 let job = start(link.clone(), id, Mode::Quick, *r, s, base.join("frames"), base.join("map"));
                 match wait_scan(&job) {
@@ -1086,7 +1159,7 @@ mod e2e_focus {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let optics = Optics::guess("sim", 0.22, [1296, 972]);
         let rect = Rect::from_corners([0.0, 0.0], [600.0, 400.0], 5.556);
-        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None, average: 1, drawing: None };
+        let s = Settings { variant: None, optics, overlap: 0.25, settle_ms: 0.0, back_um: 20.0, step_um: 5.556, mstitch: "true".into(), wb: [1.0; 3], focus: crate::focus::Settings::plain(true, 0.7, 100.0, 0.0, match std::env::var("MC_FOCUS_MODE").as_deref() { Ok("Fast") => crate::focus::Mode::Fast, _ => crate::focus::Mode::Precise }, 9.0, vec![]), surface: Some(out.join("surface.csv")), anchors: vec![], anchor_radius_um: 10.0, reference: None, design: None, average: 1, drawing: None, x: None };
         let job = start(link.clone(), 1, Mode::Quick, rect, s, out.join("scan/frames"), out.join("scan/map"));
         loop {
             let j = job.lock().unwrap();
@@ -1175,5 +1248,28 @@ mod design_tests {
         // between the arms, 3 um off both ways
         assert_eq!(img.get(50, 50)[0], 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod snake_tests {
+    use super::*;
+
+    /// MStitchX's snake: every frame on the motor grid, one step apart along a row, every other row X-.
+    #[test]
+    fn snake_alternates_and_keeps_the_motor_grid() {
+        let o = Optics::guess("100x", 0.044, [1296, 972]);
+        let step = 1.0 / 0.18;
+        let rows = plan_snake(&Rect { x0: 0.0, y0: 0.0, x1: 200.0, y1: 120.0 }, &o, 0.5, step, 1);
+        assert!(rows.len() >= 3);
+        assert!(rows[0][1][0] > rows[0][0][0] && rows[1][1][0] < rows[1][0][0]);
+        for r in &rows {
+            for p in r {
+                assert!((p[0] / step - (p[0] / step).round()).abs() < 1e-6);
+            }
+            for w in r.windows(2) {
+                assert!(((w[1][0] - w[0][0]).abs() - step).abs() < 1e-6);
+            }
+        }
     }
 }

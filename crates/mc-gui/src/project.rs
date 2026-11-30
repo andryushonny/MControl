@@ -365,6 +365,18 @@ pub struct ScanSettings {
     /// settings brought to precise stitching once (0.9: overlap, settling, averaging)
     #[serde(default)]
     pub precise_v: u32,
+    /// which stitcher: "mstitch" (after the scan) or "mstitchx" (live, while the stage moves: a snake on the
+    /// motor's steps, every frame matched with its neighbours as it comes)
+    #[serde(default = "mstitch_name")]
+    pub stitcher: String,
+    #[serde(default = "mstitchx_cmd")]
+    pub mstitchx: String,
+    /// MStitchX's matcher: "pc" (phase correlation), "xfeat" (XFeat + LighterGlue), "xfeat*"
+    #[serde(default = "pc")]
+    pub x_matcher: String,
+    /// the snake's step along a row, motor steps (1: 5.6 um)
+    #[serde(default = "one")]
+    pub x_col_steps: usize,
     /// blurred: less sharp than this part of the last sharp frames
     #[serde(default = "focus_drop")]
     pub focus_drop: f64,
@@ -398,7 +410,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: pc(), x_col_steps: 1 }
     }
 }
 
@@ -616,6 +628,18 @@ impl Design {
             Design { name: "E-beam 56 x 56, 90 um (el_lit_mark)".into(), origin: [-2528.144, -2436.398], pitch: [90.0, 90.0], n: [56, 56] },
         ]
     }
+}
+
+fn mstitch_name() -> String {
+    "mstitch".into()
+}
+
+fn mstitchx_cmd() -> String {
+    "python -m mstitchx".into()
+}
+
+fn pc() -> String {
+    "pc".into()
 }
 
 fn average_frames() -> usize {

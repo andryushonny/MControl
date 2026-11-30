@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+- A second stitcher to choose in Settings: MStitchX (github.com/andryushonny/MStitchX), the live one. With it a scan is a snake on the motor's own steps (one step, 5.6 um, between frames along a row by default; rows alternately X+ and X-, each approached from its own side), and MStitchX gets every frame as soon as it is saved: it matches it with its neighbours along the row, across rows and on earlier passes (phase correlation, or XFeat + LighterGlue), places all frames together in one robust graph (the stage as a weak prior, its backlash on X- rows measured), and writes the map. Installed by itself beside MStitch (the phase correlation needs no torch).
+- MControl and MStitchX talk both ways (JSON lines): MStitchX asks to shoot a region again (a frame it could place by the stage alone), to change exposure or light, to pause or resume; MControl does it and answers. A region asked for again becomes a selection of its own ("<name> reshoot") in the queue: Play starts it.
+- If MStitchX is not there or gives no map, MStitch stitches the scan as before.
+
 ## 0.9.0
 Stitching for lithography: every frame placed in the drawing's own coordinates by the crosses MStitch finds on the frames, no hand in it.
 - Needs MStitch 0.9.0 (installed by itself on the next start).

@@ -24,6 +24,7 @@ mod picture;
 mod pixels;
 mod project;
 mod scan;
+mod stitchx;
 mod summary;
 mod watch;
 
@@ -1671,8 +1672,17 @@ impl App {
     fn poll_jobs(&mut self) {
         let mut finished = vec![];
         let mut asked: Option<String> = None;
+        let mut reshoot: Vec<(u32, geom::Rect, String)> = vec![];
         for (k, j) in self.jobs.iter().enumerate() {
             let mut jb = j.lock().unwrap();
+            // MStitchX asks for a region again (a frame it could place by the stage alone, a soft one): queued
+            let sel_id = jb.selection;
+            for r in std::mem::take(&mut jb.requests) {
+                let g = &r["args"]["region"];
+                if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (g[0].as_f64(), g[1].as_f64(), g[2].as_f64(), g[3].as_f64()) {
+                    reshoot.push((sel_id, geom::Rect { x0, y0, x1, y1 }, r["args"]["why"].as_str().unwrap_or("").to_string()));
+                }
+            }
             if jb.phase != scan::Phase::Scanning && jb.scan_s.is_none() && jb.done > 0 {
                 let t = jb.started.elapsed().as_secs_f64();
                 jb.scan_s = Some(t);
@@ -1696,6 +1706,26 @@ impl App {
         if let Some(q) = asked {
             self.set_pause(true);
             self.message = q;
+        }
+        // regions MStitchX wants again: one selection each (its own map, kept beside the first), in the queue
+        // (Play starts it); near ones of the same selection merged
+        let mut merged: Vec<(u32, geom::Rect, String)> = vec![];
+        for (id, r, why) in reshoot {
+            if let Some(m) = merged.iter_mut().find(|m| m.0 == id && m.1.x0 <= r.x1 + 5.0 && r.x0 <= m.1.x1 + 5.0 && m.1.y0 <= r.y1 + 5.0 && r.y0 <= m.1.y1 + 5.0) {
+                m.1 = geom::Rect { x0: m.1.x0.min(r.x0), y0: m.1.y0.min(r.y0), x1: m.1.x1.max(r.x1), y1: m.1.y1.max(r.y1) };
+            } else {
+                merged.push((id, r, why));
+            }
+        }
+        for (id, r, why) in merged {
+            let Some(parent) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { continue };
+            let nid = self.proj.add_selection(r);
+            if let Some(ns) = self.proj.selection_mut(nid) {
+                ns.name = format!("{} reshoot", parent.name);
+                ns.objective = parent.objective.clone();
+            }
+            self.enqueue(nid, project::Mode::Quality);
+            self.message = format!("MStitchX asks for a region of {} again ({why}): queued as {} reshoot, Play starts it", parent.name, parent.name);
         }
         for k in finished.into_iter().rev() {
             let j = self.jobs.remove(k);
@@ -1822,6 +1852,11 @@ impl App {
             reference: self.reference_for(sel),
             design: self.design_for(sel),
             average: self.proj.scan.average_frames.max(1),
+            x: (self.proj.scan.stitcher == "mstitchx").then(|| scan::XCfg {
+                cmd: self.proj.scan.mstitchx.clone(),
+                matcher: self.proj.scan.x_matcher.clone(),
+                col_steps: self.proj.scan.x_col_steps.max(1),
+            }),
             drawing: self.drawing_for(sel),
         }
     }
@@ -2023,8 +2058,15 @@ impl App {
             match r {
                 Ok((cmd, what)) => {
                     if cmd != self.proj.scan.mstitch {
-                        self.proj.scan.mstitch = cmd;
+                        self.proj.scan.mstitch = cmd.clone();
                         self.changed();
+                    }
+                    // MStitchX lives in the same copy: its command follows MStitch's (unless set by hand)
+                    if mstitch_setup::is_managed(&cmd) && self.proj.scan.mstitchx == "python -m mstitchx" {
+                        if let Some(base) = cmd.strip_suffix("-m mstitch") {
+                            self.proj.scan.mstitchx = format!("{base}-m mstitchx");
+                            self.changed();
+                        }
                     }
                     let fresh = what.contains("updated") || what.contains("installed");
                     self.mstitch_note = what;

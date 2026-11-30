@@ -34,7 +34,7 @@ pub fn managed_command() -> String {
     format!("\"{}\" -m mstitch", venv_python().display())
 }
 
-fn is_managed(cmd: &str) -> bool {
+pub fn is_managed(cmd: &str) -> bool {
     cmd.contains(&home().display().to_string())
 }
 
@@ -166,6 +166,16 @@ fn install(st: &Arc<Mutex<State>>, want: &str, wheel: Option<String>) -> Result<
     Ok(())
 }
 
+/// MStitchX (the live stitcher, pure Python) in the same copy, updated from its repository; XFeat's torch is
+/// not pulled in here (large): the phase correlation works without it.
+fn mstitchx(st: &Arc<Mutex<State>>) -> Result<(), String> {
+    let py = venv_python().display().to_string();
+    st.lock().unwrap().stage = "MStitchX: installing".into();
+    let uv = uv(st)?;
+    let out = command(&uv).args(["pip", "install", "--upgrade", "--python", &py, "mstitchx @ git+https://github.com/andryushonny/MStitchX"]).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err("MStitchX could not be installed".into()) }
+}
+
 /// matplotlib and reportlab in the copy here (for the lab journal), if an older install lacks them.
 fn journal_tools(st: &Arc<Mutex<State>>) -> Result<(), String> {
     let py = venv_python().display().to_string();
@@ -198,10 +208,15 @@ pub fn start(cmd: String, force: bool) -> Arc<Mutex<State>> {
                     match &here {
                         Some(v) if !newer(&l, v) && !force => {
                             journal_tools(&s2)?;
+                            // MStitchX beside it, when it is not there yet
+                            if run(&venv_python().display().to_string(), &["-c", "import mstitchx"]).is_err() {
+                                let _ = mstitchx(&s2);
+                            }
                             Ok((managed_command(), format!("MStitch {v}, up to date")))
                         }
                         _ => {
                             install(&s2, &l, wheel)?;
+                            let _ = mstitchx(&s2);
                             let now = version(&managed_command()).ok_or("installed, but it does not start")?;
                             Ok((managed_command(), match &here {
                                 Some(v) => format!("MStitch updated {v} -> {now}"),

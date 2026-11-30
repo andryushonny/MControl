@@ -786,6 +786,29 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Overlap");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.7)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality). Half the field (0.5): every place in two frames each way, crosses in many").changed();
             ui.end_row();
+            ui.label("Stitcher");
+            ui.horizontal(|ui| {
+                changed |= ui.selectable_value(&mut app.proj.scan.stitcher, "mstitch".to_string(), "MStitch").on_hover_text("after the scan: the frames of a grid, crosses on the drawing").changed();
+                changed |= ui.selectable_value(&mut app.proj.scan.stitcher, "mstitchx".to_string(), "MStitchX").on_hover_text("live, while the stage moves: a snake on the motor's own steps (rows X+ and X-), every frame matched with its neighbours as it comes; it asks for regions again where it could not place a frame (they go to the queue)").changed();
+            });
+            ui.end_row();
+            if app.proj.scan.stitcher == "mstitchx" {
+                ui.label("MStitchX matcher");
+                ui.horizontal(|ui| {
+                    for (k, t, h) in [("pc", "Phase correlation", "classical, sub-pixel on the whole overlap"),
+                                      ("xfeat", "XFeat + LighterGlue", "learned features find the pair (GPU when there is one), the same sub-pixel measurement"),
+                                      ("xfeat*", "XFeat*", "semi-dense, where few keypoints")] {
+                        changed |= ui.selectable_value(&mut app.proj.scan.x_matcher, k.to_string(), t).on_hover_text(h).changed();
+                    }
+                });
+                ui.end_row();
+                ui.label("Snake step, motor steps");
+                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.x_col_steps, 1..=10)).on_hover_text("between frames along a row (one step: 5.6 um, at 100x ~90 % overlap); rows apart by the Overlap").changed();
+                ui.end_row();
+                ui.label("MStitchX command");
+                changed |= ui.text_edit_singleline(&mut app.proj.scan.mstitchx).on_hover_text("run as: <command> serve").changed();
+                ui.end_row();
+            }
             ui.label("Frames averaged");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.average_frames, 1..=16)).on_hover_text("at every place, the noise down by the square root: the faint texture of bare substrate starts to match. Each one more exposure").changed();
             ui.end_row();
