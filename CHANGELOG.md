@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.51
+- One lattice for all maps, fitted to every cross on every shown map. The lattice's crosses are found by themselves on each map where the lattice puts them, first near the signed ones and then outwards, pass by pass; the lattice (origin and both steps, not assumed square) and the maps' places are then solved together with the overlaps. Two signed crosses in one column could not tell the step across: it was taken equal to the one along, and a few columns away the lattice was microns off the real crosses. Test: crosses 102.3 um apart across and 100 along, two signed in one column: the step comes out 102.301 um, 235 crosses on 30 maps lie on the lattice to 0.012 um rms (worst 0.05 um); 100 maps: 711 crosses, 0.022 um rms.
+- Every cross used is marked on the map: green within 0.3 um of its lattice node, amber beyond (with the distance). The Lattice panel says how many crosses on how many maps, the rms and the worst.
+- Quick scan / Quality scan only put the scan in the queue; Play starts it. The program starts paused, and pauses again when the queue is done.
+
 ## 0.6.50
 - Maps sharp again: the small copy of a map (shown from afar) was kept until one of its pixels was 1.2 screen pixels, so at middle zoom the maps looked soft; the whole map now comes in before a pixel of the copy reaches a screen pixel. A map too large for the memory (above 1000 Mpx, MC_MAP_MPX) is no longer refused (it then stayed soft forever): it is read at half, a quarter... of its resolution, and the status line says so.
 - The box in a card's corner is "shown": off, the map is hidden and left out of placing; the shown maps are placed together, onto each other (again at once when one is shown or hidden). What is exported is chosen in the Export window.

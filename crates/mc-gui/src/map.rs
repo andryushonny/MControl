@@ -153,6 +153,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(l) = &sample.lattice {
         lattice(&painter, &view, l, &sample);
     }
+    // every cross the lattice was fitted to, where it lies now: green within 0.3 um of its node, amber beyond
+    for (p, e, signed) in &app.cross_marks {
+        let q = view.to_screen(*p);
+        if rect.contains(q) {
+            let col = if *e < 0.3 { Color32::from_rgb(90, 220, 120) } else { Color32::from_rgb(250, 180, 60) };
+            painter.circle_stroke(q, if *signed { 7.0 } else { 5.0 }, Stroke::new(1.5, col));
+            if *e >= 0.3 && view.scale > 0.5 {
+                painter.text(q + egui::vec2(8.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{e:.2} um"), egui::FontId::monospace(11.0), col);
+            }
+        }
+    }
     for c in sample.crosses.iter().filter(|c| sample.cross_active(c)) {
         let p = view.to_screen(c.at);
         painter.circle_stroke(p, 7.0, Stroke::new(2.0, Color32::from_rgb(255, 60, 60)));

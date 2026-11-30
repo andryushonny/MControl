@@ -205,6 +205,16 @@ pub struct App {
     /// overlaps measured / to measure, while it runs; the last result's numbers
     pub align_progress: Option<(usize, usize)>,
     pub align_stats: Option<String>,
+    /// the lattice's crosses found on maps: map|i,j -> where on it (stage, as stitched), None: looked, not found
+    cross_cache: HashMap<String, (P2, Option<P2>)>,
+    /// lattice numbers of the crosses the fit trusts (signed, or found and agreeing): found crosses are looked for
+    /// near them first, the region growing pass by pass (a lattice off a little is off a lot ten crosses away)
+    cross_trusted: std::collections::HashSet<[i32; 2]>,
+    cross_job: Option<(String, Receiver<Vec<([i32; 2], P2, Option<P2>)>>)>,
+    cross_pass: u32,
+    /// every cross used, where it is now, how far from its lattice node, signed or found
+    pub cross_marks: Vec<(P2, f64, bool)>,
+    was_running: bool,
     /// a new map laid on the live picture: the shift found, and the maps tried
     live_anchor: HashMap<String, P2>,
     live_tried: std::collections::HashSet<String>,
@@ -394,6 +404,12 @@ impl App {
             edge_job: None,
             align_progress: None,
             align_stats: None,
+            cross_cache: HashMap::new(),
+            cross_trusted: Default::default(),
+            cross_job: None,
+            cross_pass: 0,
+            cross_marks: vec![],
+            was_running: false,
             live_anchor: HashMap::new(),
             live_tried: Default::default(),
             lattice_check_key: String::new(),
@@ -412,7 +428,7 @@ impl App {
             calib: None,
             calib_orientation: false,
             queue: vec![],
-            paused: false,
+            paused: true,
             wait_objective: None,
             sec_per_frame: 0.6,
             stitch_per_frame: 0.1,
@@ -704,6 +720,35 @@ impl App {
         Some(geom::Rect { x0: c.iter().map(|q| q[0]).fold(f64::MAX, f64::min), y0: c.iter().map(|q| q[1]).fold(f64::MAX, f64::min), x1: c.iter().map(|q| q[0]).fold(f64::MIN, f64::max), y1: c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) })
     }
 
+    /// A lattice node is looked for once a trusted cross is within two steps of it (the signed ones to begin with).
+    fn cross_allowed(&self, ij: [i32; 2]) -> bool {
+        let smp = self.proj.sample();
+        let near = |t: &[i32; 2]| (t[0] - ij[0]).abs() <= 2 && (t[1] - ij[1]).abs() <= 2;
+        self.cross_trusted.iter().any(near) || smp.crosses.iter().filter(|c| smp.cross_active(c)).filter_map(|c| c.label).any(|t| near(&t))
+    }
+
+    /// Lattice nodes on a shown map (as it stands now) not looked for yet.
+    fn untried_nodes(&self) -> bool {
+        let smp = self.proj.sample();
+        let Some(l) = smp.lattice.as_ref() else { return false };
+        smp.selections.iter().filter(|s| s.visible).any(|s| {
+            let Some(m) = s.best_scan().and_then(|b| b.map.clone()) else { return false };
+            let (Some(raw), Some(&(w, h))) = (self.map_raw.get(&m), self.map_size.get(&m)) else { return false };
+            let place = s.fix.map(|f| raw.then(&f)).unwrap_or(*raw);
+            let inv = place.inverse();
+            let c = [[0.0, 0.0], [w as f64, 0.0], [w as f64, h as f64], [0.0, h as f64]].map(|q| l.coords(place.apply(q)));
+            let (i0, i1) = (c.iter().map(|q| q[0]).fold(f64::MAX, f64::min).floor() as i32, c.iter().map(|q| q[0]).fold(f64::MIN, f64::max).ceil() as i32);
+            let (j0, j1) = (c.iter().map(|q| q[1]).fold(f64::MAX, f64::min).floor() as i32, c.iter().map(|q| q[1]).fold(f64::MIN, f64::max).ceil() as i32);
+            let edge = 16.0 / place.scale();
+            (j0..=j1).any(|j| (i0..=i1).any(|i| {
+                let uv = inv.apply(l.at(i as f64, j as f64));
+                let at = l.at(i as f64, j as f64);
+                uv[0] > edge && uv[1] > edge && uv[0] < w as f64 - edge && uv[1] < h as f64 - edge && self.cross_allowed([i, j])
+                    && !self.cross_cache.get(&format!("{m}|{i},{j}")).is_some_and(|c| geom::len(geom::sub(c.0, at)) < 1.0)
+            }))
+        })
+    }
+
     /// The crosses marked on a selection's map (the one shown) follow the map: where they are on the stage now.
     fn sync_crosses(&mut self, id: u32) {
         let smp = self.proj.sample();
@@ -844,7 +889,8 @@ impl App {
             pre: geom::Affine,
             fixed: bool,
             /// (where a cross is with the reference placement, where it belongs)
-            anchors: Vec<(P2, P2)>,
+            /// crosses on it: where with the reference placement, their numbers, signed by the operator (else found)
+            anchors: Vec<(P2, [i32; 2], bool)>,
             name: String,
         }
         let mut nodes: Vec<Node> = vec![];
@@ -852,8 +898,9 @@ impl App {
             let m = cur(s).unwrap();
             let raw = self.map_raw[&m];
             let is_base = Some(s.id) == base;
+            let signed: Vec<&project::Cross> = smp.crosses.iter().filter(|c| c.sel == Some(s.id) && c.label.is_some() && c.raw.is_some() && smp.cross_active(c)).collect();
             let own: Vec<(P2, P2)> = match lattice.as_ref() {
-                Some(l) => smp.crosses.iter().filter(|c| c.sel == Some(s.id) && c.label.is_some() && c.raw.is_some() && smp.cross_active(c)).map(|c| {
+                Some(l) => signed.iter().map(|c| {
                     let lb = c.label.unwrap();
                     // the base's crosses carry the lattice: they stay where they were marked
                     (c.raw.unwrap(), if is_base { c.at } else { l.at(lb[0] as f64, lb[1] as f64) })
@@ -869,7 +916,18 @@ impl App {
                     _ => align::rigid(&own),
                 }
             };
-            let anchors = if s.manual { vec![] } else { own.iter().map(|(r, t)| (pre.apply(*r), *t)).collect() };
+            let mut anchors: Vec<(P2, [i32; 2], bool)> = if lattice.is_some() { signed.iter().map(|c| (pre.apply(c.raw.unwrap()), c.label.unwrap(), true)).collect() } else { vec![] };
+            // the lattice's crosses found on it by themselves (not those signed on it)
+            if lattice.is_some() {
+                let pfx = format!("{m}|");
+                for (k, v) in self.cross_cache.iter().filter(|(k, _)| k.starts_with(&pfx)) {
+                    let Some(q) = v.1 else { continue };
+                    let ij: Vec<i32> = k[pfx.len()..].split(',').filter_map(|t| t.parse().ok()).collect();
+                    if ij.len() == 2 && !anchors.iter().any(|a| a.1 == [ij[0], ij[1]]) {
+                        anchors.push((pre.apply(q), [ij[0], ij[1]], false));
+                    }
+                }
+            }
             nodes.push(Node { id: s.id, map: m, refp: raw.then(&pre), pre, fixed: s.manual, anchors, name: s.name.clone() });
         }
         // 3. the overlaps: every pair of maps over the same place, the shift between them measured on the pictures,
@@ -931,6 +989,94 @@ impl App {
             self.align_progress = Some((pairs.len() - missing.len(), pairs.len()));
             return true;
         }
+        // 3b. the lattice's crosses on every shown map, found by themselves where the lattice puts them (each map
+        //     once per node; in the background): the lattice and the maps are then fitted to all of them together
+        if let Some(l) = lattice.as_ref() {
+            if let Some((map, rx)) = &self.cross_job {
+                match rx.try_recv() {
+                    Ok(found) => {
+                        for (ij, at, q) in found {
+                            self.cross_cache.insert(format!("{map}|{},{}", ij[0], ij[1]), (at, q));
+                        }
+                        self.cross_job = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                    Err(_) => self.cross_job = None,
+                }
+            }
+            let design = smp.design.is_some();
+            let p = l.pitch();
+            let r_um = (0.2 * p[0].min(p[1])).clamp(3.0, if design { 8.0 } else { 10.0 });
+            let mut todo: Option<(usize, Vec<([i32; 2], P2)>)> = None;
+            for (k, nd) in nodes.iter().enumerate() {
+                // where the map stands now (placed before: its correction; else its reference)
+                let st = smp.selections.iter().find(|s| s.id == nd.id).unwrap();
+                let place = if st.aligned { st.fix.map(|f| self.map_raw[&nd.map].then(&f)).unwrap_or(self.map_raw[&nd.map]) } else { nd.refp };
+                let Some(&(w, h)) = self.map_size.get(&nd.map) else { continue };
+                let inv = place.inverse();
+                let c = [[0.0, 0.0], [w as f64, 0.0], [w as f64, h as f64], [0.0, h as f64]].map(|q| l.coords(place.apply(q)));
+                let (i0, i1) = (c.iter().map(|q| q[0]).fold(f64::MAX, f64::min).floor() as i32, c.iter().map(|q| q[0]).fold(f64::MIN, f64::max).ceil() as i32);
+                let (j0, j1) = (c.iter().map(|q| q[1]).fold(f64::MAX, f64::min).floor() as i32, c.iter().map(|q| q[1]).fold(f64::MIN, f64::max).ceil() as i32);
+                let mut want = vec![];
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let at = l.at(i as f64, j as f64);
+                        if !self.cross_allowed([i, j]) {
+                            continue;
+                        }
+                        // looked for already, from about here: done
+                        if self.cross_cache.get(&format!("{}|{i},{j}", nd.map)).is_some_and(|c| geom::len(geom::sub(c.0, at)) < 1.0) {
+                            continue;
+                        }
+                        let uv = inv.apply(at);
+                        let edge = (r_um + 6.0) / place.scale();
+                        if uv[0] > edge && uv[1] > edge && uv[0] < w as f64 - edge && uv[1] < h as f64 - edge {
+                            want.push(([i, j], at));
+                        }
+                    }
+                }
+                if !want.is_empty() && (todo.is_none() || self.maps.contains_key(&nd.map)) {
+                    let loaded = self.maps.contains_key(&nd.map);
+                    todo = Some((k, want));
+                    if loaded {
+                        break;
+                    }
+                }
+            }
+            if let Some((k, want)) = todo {
+                let nd = &nodes[k];
+                if self.map_failed.contains(&nd.map) {
+                    for (ij, _) in want {
+                        self.cross_cache.insert(format!("{}|{},{}", nd.map, ij[0], ij[1]), (geom::Lattice::at(l, ij[0] as f64, ij[1] as f64), None));
+                    }
+                    return true;
+                }
+                self.need = [nd.map.clone()].into_iter().collect();
+                if let Some(pic) = self.maps.get(&nd.map) {
+                    let st = smp.selections.iter().find(|s| s.id == nd.id).unwrap();
+                    let raw = self.map_raw[&nd.map];
+                    let place = if st.aligned { st.fix.map(|f| raw.then(&f)).unwrap_or(raw) } else { nd.refp };
+                    let (pyr, place_px, raw_px) = (pic.pyr.clone(), self.px_place(&nd.map, place), self.px_place(&nd.map, raw));
+                    let arm = design.then(|| (5.0 / place_px.scale()).round() as usize);
+                    let r_px = (r_um / place_px.scale()).round().max(6.0) as usize;
+                    let (tx, rx) = channel();
+                    std::thread::spawn(move || {
+                        let inv = place_px.inverse();
+                        let found: Vec<([i32; 2], P2, Option<P2>)> = want.into_iter().map(|(ij, at)| {
+                            let uv = inv.apply(at);
+                            let q = cross::refine_arm(pyr.base(), uv[0], uv[1], r_px, arm).and_then(|(u, v)| {
+                                (geom::len(geom::sub(place_px.apply([u, v]), at)) < r_um).then(|| raw_px.apply([u, v]))
+                            });
+                            (ij, at, q)
+                        }).collect();
+                        let _ = tx.send(found);
+                    });
+                    self.cross_job = Some((nd.map.clone(), rx));
+                }
+                self.align_progress = Some((0, 0));
+                return true;
+            }
+        }
         self.align_progress = None;
         // the camera's live picture, once for a new map the camera stands on: where the map belongs right now
         for n in nodes.iter().filter(|n| !n.fixed) {
@@ -944,13 +1090,16 @@ impl App {
                 }
             }
         }
-        // 4. every map's shift x at once, least squares (x and y apart: they do not mix):
-        //      sum over overlaps  w (x_b - x_a - d_ab)^2       d: the shift measured, w: how sure (sharp match, wide
-        //    + sum over crosses   W (x + r - R)^2               overlap); r a cross as placed, R where it belongs;
-        //    + the live picture   L (x - t)^2                   maps placed by hand do not move (x = 0);
-        //    + every map          P x^2                         a weak pull to "as the reference", so a map that
-        //                                                       nothing holds stays where it was.
-        //    Overlaps that disagree with the rest (a wrong match) are dropped and it is solved again.
+        // 4. every map's shift x and the lattice (origin O, steps A and B) at once, least squares; x and y apart
+        //    (they do not mix):
+        //      sum over overlaps  w (x_b - x_a - d_ab)^2              d: the shift measured on the pictures
+        //    + sum over crosses   W (r + x - O - i A - j B)^2          r: a cross on its map, (i, j) its numbers;
+        //                                                              signed by the operator W = 1/0.1^2, found 1/0.2^2
+        //    + the live picture   L (x - t)^2
+        //    + weak pulls         P x^2, and O, A, B to the lattice as signed (few crosses: it stays as it was)
+        //    Maps placed by hand do not move (x = 0), but their crosses count for the lattice. The lattice comes out
+        //    of every cross on every shown map: the grids of different selections are one grid. Overlaps and found
+        //    crosses that disagree with the rest are dropped and it is solved again.
         let free: Vec<usize> = (0..nodes.len()).filter(|&k| !nodes[k].fixed).collect();
         let idx: HashMap<usize, usize> = free.iter().enumerate().map(|(i, &k)| (k, i)).collect();
         let mut edges: Vec<(usize, usize, P2, f64)> = pairs.iter().filter_map(|p| {
@@ -958,37 +1107,56 @@ impl App {
             // sigma about 0.05 um for a sharp match over a wide overlap: w = c^2 side / 100 / 0.05^2
             Some((p.0, p.1, t, c * c * (side / 100.0).min(4.0) / 0.0025))
         }).collect();
-        let (w_cross, w_live, w_prior) = (1.0 / 0.1f64.powi(2), 1.0 / 0.3f64.powi(2), 1.0 / 5.0f64.powi(2));
+        let (w_signed, w_found, w_live, w_prior) = (1.0 / 0.1f64.powi(2), 1.0 / 0.2f64.powi(2), 1.0 / 0.3f64.powi(2), 1.0 / 5.0f64.powi(2));
+        let (w_o, w_ab) = (1.0 / 2.0f64.powi(2), 1.0 / 0.5f64.powi(2));
+        // the crosses: (map, r, i, j, signed); found ones may be left out
+        let mut crosses: Vec<(usize, P2, [i32; 2], bool)> = nodes.iter().enumerate().flat_map(|(k, nd)| nd.anchors.iter().map(move |a| (k, a.0, a.1, a.2))).collect();
+        let fit_lattice = lattice.is_some() && !crosses.is_empty();
+        let l0 = lattice.clone().unwrap_or(geom::Lattice { origin: [0.0, 0.0], a: [1.0, 0.0], b: [0.0, 1.0], rms_um: 0.0 });
         let n = free.len();
+        let m = n + if fit_lattice { 3 } else { 0 };
+        let (io, ia, ib) = (n, n + 1, n + 2);
         let mut x = vec![[0.0f64; 2]; nodes.len()];
+        let mut lat = (l0.origin, l0.a, l0.b);
         let mut dropped = 0usize;
-        for _round in 0..4 {
-            let mut a = vec![0.0f64; n * n];
-            let mut b = vec![[0.0f64; 2]; n];
+        let mut dropped_crosses = 0usize;
+        for _round in 0..5 {
+            let mut a = vec![0.0f64; m * m];
+            let mut b = vec![[0.0f64; 2]; m];
             for k in 0..n {
-                a[k * n + k] += w_prior;
+                a[k * m + k] += w_prior;
+            }
+            if fit_lattice {
+                a[io * m + io] += w_o;
+                a[ia * m + ia] += w_ab;
+                a[ib * m + ib] += w_ab;
+                for c in 0..2 {
+                    b[io][c] += w_o * l0.origin[c];
+                    b[ia][c] += w_ab * l0.a[c];
+                    b[ib][c] += w_ab * l0.b[c];
+                }
             }
             for &(p, q, d, w) in &edges {
                 // x_q - x_p = d (the shift to add to q to lay it on p)
                 match (idx.get(&p), idx.get(&q)) {
                     (Some(&i), Some(&j)) => {
-                        a[i * n + i] += w;
-                        a[j * n + j] += w;
-                        a[i * n + j] -= w;
-                        a[j * n + i] -= w;
+                        a[i * m + i] += w;
+                        a[j * m + j] += w;
+                        a[i * m + j] -= w;
+                        a[j * m + i] -= w;
                         for c in 0..2 {
                             b[j][c] += w * d[c];
                             b[i][c] -= w * d[c];
                         }
                     }
                     (None, Some(&j)) => {
-                        a[j * n + j] += w;
+                        a[j * m + j] += w;
                         for c in 0..2 {
                             b[j][c] += w * d[c];
                         }
                     }
                     (Some(&i), None) => {
-                        a[i * n + i] += w;
+                        a[i * m + i] += w;
                         for c in 0..2 {
                             b[i][c] -= w * d[c];
                         }
@@ -996,38 +1164,63 @@ impl App {
                     _ => {}
                 }
             }
-            for (k, nd) in nodes.iter().enumerate() {
-                let Some(&i) = idx.get(&k) else { continue };
-                for (r, t) in &nd.anchors {
-                    a[i * n + i] += w_cross;
-                    for c in 0..2 {
-                        b[i][c] += w_cross * (t[c] - r[c]);
+            if fit_lattice {
+                // residual  x_k - (O + i A + j B) + r : the unknowns' coefficients (x_k: 1 if free; O: -1, A: -i, B: -j)
+                for &(k, r, ij, signed) in &crosses {
+                    let w = if signed { w_signed } else { w_found };
+                    let mut terms: Vec<(usize, f64)> = vec![(io, -1.0), (ia, -(ij[0] as f64)), (ib, -(ij[1] as f64))];
+                    if let Some(&i) = idx.get(&k) {
+                        terms.push((i, 1.0));
+                    }
+                    for &(u, cu) in &terms {
+                        for &(v, cv) in &terms {
+                            a[u * m + v] += w * cu * cv;
+                        }
+                        for c in 0..2 {
+                            b[u][c] -= w * cu * r[c];
+                        }
                     }
                 }
+            }
+            for (k, nd) in nodes.iter().enumerate() {
+                let Some(&i) = idx.get(&k) else { continue };
                 if let Some(t) = self.live_anchor.get(&nd.map) {
-                    a[i * n + i] += w_live;
+                    a[i * m + i] += w_live;
                     for c in 0..2 {
                         b[i][c] += w_live * t[c];
                     }
                 }
             }
-            let Some(sol) = align::solve_spd(&a, &b, n) else { break };
+            let Some(sol) = align::solve_spd(&a, &b, m) else { break };
             for (i, &k) in free.iter().enumerate() {
                 x[k] = sol[i];
             }
-            // the overlaps that disagree: far beyond the others' scatter
+            if fit_lattice {
+                lat = (sol[io], sol[ia], sol[ib]);
+            }
+            // what disagrees: far beyond the others' scatter
+            let node_of = |ij: [i32; 2], lat: &(P2, P2, P2)| geom::add(lat.0, geom::add(geom::mul(lat.1, ij[0] as f64), geom::mul(lat.2, ij[1] as f64)));
             let res: Vec<f64> = edges.iter().map(|&(p, q, d, _)| geom::len(geom::sub(geom::sub(x[q], x[p]), d))).collect();
             let mut sorted = res.clone();
             sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let med = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
             let lim = (5.0 * 1.4826 * med).max(0.4);
             let keep: Vec<bool> = res.iter().map(|r| *r <= lim).collect();
-            if keep.iter().all(|k| *k) {
+            let cres: Vec<f64> = crosses.iter().map(|&(k, r, ij, _)| geom::len(geom::sub(geom::add(r, x[k]), node_of(ij, &lat)))).collect();
+            let mut cs = cres.clone();
+            cs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let cmed = cs.get(cs.len() / 2).copied().unwrap_or(0.0);
+            let clim = (5.0 * 1.4826 * cmed).max(0.6);
+            let ckeep: Vec<bool> = crosses.iter().zip(&cres).map(|(c, r)| c.3 || *r <= clim).collect();
+            if keep.iter().all(|k| *k) && ckeep.iter().all(|k| *k) {
                 break;
             }
             dropped += keep.iter().filter(|k| !**k).count();
+            dropped_crosses += ckeep.iter().filter(|k| !**k).count();
             edges = edges.into_iter().zip(keep).filter(|(_, k)| *k).map(|(e, _)| e).collect();
+            crosses = crosses.into_iter().zip(ckeep).filter(|(_, k)| *k).map(|(e, _)| e).collect();
         }
+        let node_at = |ij: [i32; 2]| geom::add(lat.0, geom::add(geom::mul(lat.1, ij[0] as f64), geom::mul(lat.2, ij[1] as f64)));
         // 5. placed: reference, then the shift; the crosses go with their maps
         let mut moved_most = (0.0f64, String::new());
         let mut lonely = vec![];
@@ -1043,7 +1236,7 @@ impl App {
             if was && d > moved_most.0 {
                 moved_most = (d, nd.name.clone());
             }
-            let held = !nd.anchors.is_empty() || edges.iter().any(|e| e.0 == k || e.1 == k) || self.live_anchor.contains_key(&nd.map);
+            let held = crosses.iter().any(|c| c.0 == k) || edges.iter().any(|e| e.0 == k || e.1 == k) || self.live_anchor.contains_key(&nd.map);
             if !held {
                 lonely.push(nd.name.clone());
             }
@@ -1057,10 +1250,26 @@ impl App {
         let rms = |v: Vec<f64>| if v.is_empty() { 0.0 } else { (v.iter().map(|e| e * e).sum::<f64>() / v.len() as f64).sqrt() };
         let eres: Vec<f64> = edges.iter().map(|&(p, q, d, _)| geom::len(geom::sub(geom::sub(x[q], x[p]), d))).collect();
         let emax = eres.iter().cloned().fold(0.0, f64::max);
-        let cres: Vec<f64> = nodes.iter().enumerate().flat_map(|(k, nd)| nd.anchors.iter().map(move |(r, t)| (k, *r, *t))).map(|(k, r, t)| geom::len(geom::sub(geom::add(r, x[k]), t))).collect();
+        // every cross against the lattice: what the operator sees on the map
+        let cres: Vec<f64> = crosses.iter().map(|&(k, r, ij, _)| geom::len(geom::sub(geom::add(r, x[k]), node_at(ij)))).collect();
+        let cworst = crosses.iter().zip(&cres).max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).map(|(c, r)| (*r, c.2, nodes[c.0].name.clone()));
+        self.cross_marks = crosses.iter().zip(&cres).map(|(&(k, r, _, signed), e)| (geom::add(r, x[k]), *e, signed)).collect();
         let mut line = format!("{} maps together: {} overlaps agree to {:.3} um rms ({:.3} worst)", nodes.len(), edges.len(), rms(eres), emax);
-        if !cres.is_empty() {
-            line += &format!(", {} crosses to {:.3} um rms", cres.len(), rms(cres));
+        if fit_lattice {
+            let maps_with = crosses.iter().map(|c| c.0).collect::<std::collections::HashSet<_>>().len();
+            let (wr, wij, wname) = cworst.clone().unwrap_or((0.0, [0, 0], String::new()));
+            let t = format!("{} crosses on {} maps on one lattice: {:.3} um rms, worst {:.3} um ({},{} on {})", crosses.len(), maps_with, rms(cres.clone()), wr, wij[0], wij[1], wname);
+            line += &format!("; {t}");
+            if dropped_crosses > 0 {
+                line += &format!(" ({dropped_crosses} found cross(es) that did not agree left out)");
+            }
+            self.lattice_check = Some((t, wr < 0.5));
+            self.cross_trusted = crosses.iter().zip(&cres).filter(|(c, e)| c.3 || **e < 0.5).map(|(c, _)| c.2).collect();
+            let mut nl = geom::Lattice { origin: lat.0, a: lat.1, b: lat.2, rms_um: rms(cres) };
+            if !nl.a[0].is_finite() {
+                nl = l0.clone();
+            }
+            self.proj.sample_mut().lattice = Some(nl);
         }
         if dropped > 0 {
             line += &format!(", {dropped} overlap(s) that did not agree left out");
@@ -1077,8 +1286,16 @@ impl App {
         if let Ok(t) = serde_json::to_vec(&kept) {
             let _ = std::fs::write(self.proj.path("align_overlaps.json"), t);
         }
+        if let Ok(t) = serde_json::to_vec(&self.cross_cache) {
+            let _ = std::fs::write(self.proj.path("align_crosses.json"), t);
+        }
         self.align_stats = Some(format!("overlaps {:.3} um rms, worst {:.3}", rms(edges.iter().map(|&(p, q, d, _)| geom::len(geom::sub(geom::sub(x[q], x[p]), d))).collect()), emax));
-        let more = false;
+        // the lattice moved: nodes it now puts on a map may not have been looked for yet; once or twice more
+        self.cross_pass += 1;
+        let more = fit_lattice && self.cross_pass < 60 && self.untried_nodes();
+        if !more {
+            self.cross_pass = 0;
+        }
         let now = self.proj.sample().clone();
         if !more {
             self.need.clear();
@@ -1086,7 +1303,7 @@ impl App {
             if let (Some(l), Some(b)) = (lattice.as_ref(), base.and_then(|id| now.selections.iter().find(|s| s.id == id))) {
                 if let Some(m) = cur(b) {
                     let key = format!("{l:?}|{m}|{:?}", b.fix);
-                    if key != self.lattice_check_key {
+                    if key != self.lattice_check_key && !fit_lattice {
                         if !self.maps.contains_key(&m) && !self.map_failed.contains(&m) {
                             self.need = [m].into_iter().collect();
                             return true;
@@ -1783,6 +2000,15 @@ impl App {
         if self.auto_sample != Some(self.proj.active) {
             // another sample (or the start): nothing changed, only what is looked at
             self.auto_sample = Some(self.proj.active);
+            if let Ok(t) = std::fs::read(self.proj.path("align_crosses.json")) {
+                if let Ok(m) = serde_json::from_slice::<HashMap<String, (P2, Option<P2>)>>(&t) {
+                    for (k, v) in m {
+                        self.cross_cache.entry(k).or_insert(v);
+                    }
+                }
+            }
+            self.cross_marks.clear();
+            self.cross_trusted.clear();
             if let Ok(t) = std::fs::read(self.proj.path("align_overlaps.json")) {
                 if let Ok(m) = serde_json::from_slice::<HashMap<String, Option<(P2, f64, f64)>>>(&t) {
                     for (k, v) in m {
@@ -2046,6 +2272,11 @@ impl App {
         if self.queue.iter().any(|t| t.selection == id && t.mode == mode) {
             return;
         }
+        // into the queue only: it runs when Play is pressed (nothing running now: the queue waits, paused)
+        let running = self.jobs.iter().any(|j| j.lock().unwrap().phase == scan::Phase::Scanning);
+        if !running && !self.paused {
+            self.set_pause(true);
+        }
         let objective = self.proj.optics_of(&sel).objective.clone();
         let rounds = if mode == project::Mode::Quality { self.proj.scan.quality_rounds.max(1) } else { 1 };
         if rounds == 1 {
@@ -2058,6 +2289,7 @@ impl App {
         }
         self.group_queue();
         self.act("queued", json!({"selection": sel.name, "selection_id": id, "mode": mode.name(), "frames": n, "rounds": rounds}));
+        self.message = format!("{}: {} scan in the queue ({} waiting); Play to start", sel.name, mode.name(), self.queue.len());
     }
 
     /// Objectives in blocks: the one on the microscope first, the others in the order they came in.
@@ -2082,6 +2314,11 @@ impl App {
             self.wait_objective = None;
         }
         let scanning = self.jobs.iter().any(|j| j.lock().unwrap().phase == scan::Phase::Scanning);
+        // all done: back to waiting for Play
+        if !self.paused && !scanning && self.queue.is_empty() && self.wait_objective.is_none() && self.was_running {
+            self.paused = true;
+        }
+        self.was_running = scanning || !self.queue.is_empty();
         if self.paused || scanning || self.calib.is_some() || self.queue.is_empty() || self.wait_objective.is_some() {
             return;
         }
