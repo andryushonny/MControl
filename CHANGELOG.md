@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased (branch ref-anchor; needs MStitch from its branch ref-anchor)
+## 0.7.0
+- Needs MStitch 0.7.0 (installed by itself on the next start).
 - A 100x (or any) scan is stitched against the map of the same place by a weaker objective: another shown, placed selection whose objective is at least twice as coarse and which covers a quarter of this one or more. Its part over the scan goes beside the frames (reference/map.png + map.json, in this scan's stage coordinates: its fix, then this selection's undone), and MStitch pins every frame it finds there. Why: on the export of 30 Nov the 20x maps fit the lattice to 0.14 um rms, the 100x map was bent 0.84 um rms (worst 1.6) and the same squares of 20x and 100x maps were 1.05 um apart: 100x frames over bare substrate sat where the stage put them. A coarse map holds crosses in every frame, so it is true; its specks, crystals and crosses are in the 100x frames too.
 - tools/stitch_quality.py: how true an export is (crosses against the lattice per selection, the same squares of two selections against each other).
 
