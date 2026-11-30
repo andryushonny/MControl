@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.49
+- Maps placed all together, by least squares: every overlap between two maps is measured on the pictures once (in the background; kept in align_overlaps.json in the project, so nothing is measured twice), and every map's shift is found at once so that the overlaps, the crosses (signed on any map) and the live picture agree best. The order of the maps no longer matters, and an error is spread over all of them instead of being passed down a chain. An overlap that disagrees with the rest (a wrong match) is left out. Maps moved by hand stay put; a map with crosses of its own keeps the turn they give.
+- Test, 3 samples of 100 maps each put 0 to 4 um off: median error 0.014 to 0.024 um, worst 0.031 to 0.063 um (was 0.04 / 0.08 placed one by one); 300 overlaps agree to 0.02 to 0.03 um rms. First time about 100 s for 100 maps, a frame never longer than 6 ms; a new map later: seconds.
+- The status bar shows the overlaps being measured; the Lattice panel how well all the maps agree.
+
 ## 0.6.48
 Speed and memory (measured on a project of 3 samples with 100 selections each)
 - Every map has a small copy (overview.png beside it, made once) that is shown from afar; the whole map is in memory only while it is looked at closely or Align works on it, two read at a time, the least recently used leaving above a budget (MC_MAP_MB, 2500 MB). 100 maps: about 0.8 GB instead of all of them whole.

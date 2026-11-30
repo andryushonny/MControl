@@ -10,6 +10,7 @@ use crate::pixels::Rgb;
 #[derive(Clone, Debug)]
 pub struct Aligned {
     /// stage as the map says -> stage as the lattice says
+    #[allow(dead_code)]
     pub fix: Affine,
     pub crosses: usize,
     /// what is left after the correction, um
@@ -100,6 +101,48 @@ pub fn align_to(l: &Lattice, rect: &Rect, map: &Rgb, to_stage: &Affine, base: Op
 /// The least-squares similarity (shift, turn, scale) taking the first points onto the second.
 pub fn similarity_pub(ps: &[(P2, P2)]) -> Affine {
     similarity(ps)
+}
+
+/// A x = b for a symmetric positive definite A (n x n, row by row), two right-hand sides (x and y): Cholesky.
+pub fn solve_spd(a: &[f64], b: &[[f64; 2]], n: usize) -> Option<Vec<[f64; 2]>> {
+    let mut l = vec![0.0f64; n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let mut s = a[i * n + j];
+            for k in 0..j {
+                s -= l[i * n + k] * l[j * n + k];
+            }
+            if i == j {
+                if s <= 0.0 {
+                    return None;
+                }
+                l[i * n + i] = s.sqrt();
+            } else {
+                l[i * n + j] = s / l[j * n + j];
+            }
+        }
+    }
+    let mut y = vec![[0.0f64; 2]; n];
+    for i in 0..n {
+        for c in 0..2 {
+            let mut s = b[i][c];
+            for k in 0..i {
+                s -= l[i * n + k] * y[k][c];
+            }
+            y[i][c] = s / l[i * n + i];
+        }
+    }
+    let mut x = vec![[0.0f64; 2]; n];
+    for i in (0..n).rev() {
+        for c in 0..2 {
+            let mut s = y[i][c];
+            for k in i + 1..n {
+                s -= l[k * n + i] * x[k][c];
+            }
+            x[i][c] = s / l[i * n + i];
+        }
+    }
+    Some(x)
 }
 
 /// Shift and turn (no scale) taking the first points onto the second, least squares.

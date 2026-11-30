@@ -100,6 +100,11 @@ pub enum NoteTarget {
     Selection(u32),
 }
 
+/// The objective a selection is scanned with.
+fn state_obj(smp: &project::Sample, id: u32) -> String {
+    smp.selections.iter().find(|s| s.id == id).map(|s| s.objective.clone()).unwrap_or_default()
+}
+
 /// A map read from disk: its place and size, its small copy (with its factor), and the whole of it if asked.
 pub struct Loaded {
     raw: geom::Affine,
@@ -189,6 +194,15 @@ pub struct App {
     pub lattice_check: Option<(String, bool)>,
     /// the height each selection's card had when last drawn
     pub card_h: HashMap<u32, f32>,
+    /// overlaps measured: (map@place | map@place) -> (shift, match, side um); one being measured
+    edge_cache: HashMap<String, Option<(P2, f64, f64)>>,
+    edge_job: Option<(String, Receiver<Option<(P2, f64, f64)>>)>,
+    /// overlaps measured / to measure, while it runs; the last result's numbers
+    pub align_progress: Option<(usize, usize)>,
+    pub align_stats: Option<String>,
+    /// a new map laid on the live picture: the shift found, and the maps tried
+    live_anchor: HashMap<String, P2>,
+    live_tried: std::collections::HashSet<String>,
     lattice_check_key: String,
     /// the project is written at most once a second
     saved_at: Instant,
@@ -369,6 +383,12 @@ impl App {
             align_failed: Default::default(),
             lattice_check: None,
             card_h: HashMap::new(),
+            edge_cache: HashMap::new(),
+            edge_job: None,
+            align_progress: None,
+            align_stats: None,
+            live_anchor: HashMap::new(),
+            live_tried: Default::default(),
             lattice_check_key: String::new(),
             saved_at: Instant::now(),
             prof: std::env::var("MC_PROFILE").is_ok().then(Prof::default),
@@ -694,9 +714,9 @@ impl App {
         m
     }
 
-    /// The live picture against a map at the same place: the shift that lays the map on what the camera sees
-    /// now. Only with the stage still, the same objective, and the camera well inside the map.
-    fn live_shift(&self, st: &project::Selection) -> Option<(P2, f64)> {
+    /// The live picture against a map at the same place: the shift that lays the map (placed by `pb`) on what
+    /// the camera sees now. Only with the stage still, the same objective, and the camera well inside the map.
+    fn live_shift(&self, st: &project::Selection, pb: &geom::Affine) -> Option<(P2, f64)> {
         if self.proj.optics_of(st).objective != self.proj.optics().objective {
             return None;
         }
@@ -704,7 +724,7 @@ impl App {
             return None;
         }
         let (_, live) = self.live_pic.as_ref()?;
-        let (pic, pb) = self.map_of(st)?;
+        let pic = self.maps.get(st.best_scan()?.map.as_ref()?)?;
         let boxed = |c: [P2; 4]| geom::Rect { x0: c.iter().map(|q| q[0]).fold(f64::MAX, f64::min), y0: c.iter().map(|q| q[1]).fold(f64::MAX, f64::min), x1: c.iter().map(|q| q[0]).fold(f64::MIN, f64::max), y1: c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) };
         let lb = boxed(live.corners());
         let (w, h) = pic.size();
@@ -714,23 +734,19 @@ impl App {
             return None;
         }
         let f = self.proj.optics().field_um();
-        align::overlap_shift(&live.pyr, &live.to_stage, &pic.pyr, &pb, &ov, (0.1 * f[0].min(f[1])).clamp(3.0, 15.0))
+        align::overlap_shift(&live.pyr, &live.to_stage, &pic.pyr, pb, &ov, (0.1 * f[0].min(f[1])).clamp(3.0, 15.0))
     }
 
     pub fn align_all(&mut self) {
         self.auto_align = true;
     }
 
-    /// One step of putting the maps where they belong; true while there is more to do (or a map it needs is
-    /// still being read). Each map is placed once:
-    ///  1. crosses signed on an older map of a selection are found again on its new map (each stitch has its
-    ///     own crosses: a stitch never lays a cross exactly where the last one did);
-    ///  2. the base map (its crosses carry the lattice) and maps placed by hand stay; a map with signed crosses
-    ///     of its own goes where they say (one cross: a shift; more: a shift and a turn);
-    ///  3. one map more: first onto what the camera sees now, if the camera stands on it; then onto the placed
-    ///     map it overlaps most, by the picture in the overlap (a shift); without one, by the lattice's crosses
-    ///     found on it; else it is left, and said so.
-    /// Nothing is stretched. One map a step, two maps in memory at most: a hundred selections do not fill it.
+    /// One step of putting all the maps of the sample where they belong, together; true while there is more to
+    /// do. 1. crosses signed on an older stitch of a selection found again on its new one (each stitch has its
+    /// own); 2. each map's reference place (its own crosses, a Move by hand, else as stitched); 3. every overlap
+    /// measured on the pictures, once, in the background; 4. every map's shift at once by least squares over the
+    /// overlaps, the crosses and the live picture (see there); 5. applied. Nothing is stretched, the order of the
+    /// maps does not matter, and an error is spread over all of them instead of being passed down a chain.
     fn align_step(&mut self) -> bool {
         let sample = self.proj.sample().clone();
         let lattice = sample.lattice.clone();
@@ -794,178 +810,255 @@ impl App {
         if touched {
             let _ = self.proj.sample_mut().refit();
         }
-        // 2. by their own crosses
+        // 2. every map's starting place (its reference): a map with signed crosses of its own as they say (one
+        //    cross: a shift; two or more: a shift and a turn), a map moved by hand where it was put, the others
+        //    as stitched. From there on only shifts are looked for.
         let smp = self.proj.sample().clone();
         let lattice = smp.lattice.clone();
-        for s in with_map.iter().filter(|s| !s.manual) {
+        struct Node {
+            id: u32,
+            map: String,
+            refp: geom::Affine,
+            /// stage -> stage: the reference against "as stitched"
+            pre: geom::Affine,
+            fixed: bool,
+            /// (where a cross is with the reference placement, where it belongs)
+            anchors: Vec<(P2, P2)>,
+            name: String,
+        }
+        let mut nodes: Vec<Node> = vec![];
+        for s in &with_map {
+            let m = cur(s).unwrap();
+            let raw = self.map_raw[&m];
             let is_base = Some(s.id) == base;
-            if is_base && s.aligned {
-                continue;
-            }
-            let own: Vec<&project::Cross> = smp.crosses.iter().filter(|c| c.sel == Some(s.id) && c.label.is_some() && c.raw.is_some() && smp.cross_active(c)).collect();
-            let Some(l) = lattice.as_ref() else { continue };
-            if own.is_empty() {
-                continue;
-            }
-            // the base's crosses carry the lattice: they stay where they are; the others go to their places
-            let pairs: Vec<(P2, P2)> = own.iter().map(|c| {
-                let lb = c.label.unwrap();
-                (c.raw.unwrap(), if is_base { c.at } else { l.at(lb[0] as f64, lb[1] as f64) })
-            }).collect();
-            let fix = if pairs.len() == 1 {
-                geom::Affine([1.0, 0.0, pairs[0].1[0] - pairs[0].0[0], 0.0, 1.0, pairs[0].1[1] - pairs[0].0[1]])
-            } else {
-                align::rigid(&pairs)
+            let own: Vec<(P2, P2)> = match lattice.as_ref() {
+                Some(l) => smp.crosses.iter().filter(|c| c.sel == Some(s.id) && c.label.is_some() && c.raw.is_some() && smp.cross_active(c)).map(|c| {
+                    let lb = c.label.unwrap();
+                    // the base's crosses carry the lattice: they stay where they were marked
+                    (c.raw.unwrap(), if is_base { c.at } else { l.at(lb[0] as f64, lb[1] as f64) })
+                }).collect(),
+                None => vec![],
             };
-            let same = s.fix.is_some_and(|f| f.0.iter().zip(fix.0.iter()).all(|(a, b)| (a - b).abs() < 1e-7));
-            if same && s.aligned {
-                continue;
-            }
-            let rms = (pairs.iter().map(|(a, b)| geom::len(geom::sub(fix.apply(*a), *b)).powi(2)).sum::<f64>() / pairs.len() as f64).sqrt();
-            if let Some(x) = self.proj.selection_mut(s.id) {
-                x.fix = Some(fix);
-                x.aligned = true;
-            }
-            self.sync_crosses(s.id);
-            touched = true;
-            if !is_base {
-                report.push(format!("{}: by its {} cross(es), {:.2} um left", s.name, pairs.len(), rms));
+            let pre = if s.manual {
+                s.fix.unwrap_or(geom::Affine::ID)
+            } else {
+                match own.len() {
+                    0 => geom::Affine::ID,
+                    1 => geom::Affine([1.0, 0.0, own[0].1[0] - own[0].0[0], 0.0, 1.0, own[0].1[1] - own[0].0[1]]),
+                    _ => align::rigid(&own),
+                }
+            };
+            let anchors = if s.manual { vec![] } else { own.iter().map(|(r, t)| (pre.apply(*r), *t)).collect() };
+            nodes.push(Node { id: s.id, map: m, refp: raw.then(&pre), pre, fixed: s.manual, anchors, name: s.name.clone() });
+        }
+        // 3. the overlaps: every pair of maps over the same place, the shift between them measured on the pictures,
+        //    once (kept while neither map nor its reference changes). In the background, one pair at a time
+        if let Some((key, rx)) = &self.edge_job {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.edge_cache.insert(key.clone(), r);
+                    self.edge_job = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                Err(_) => self.edge_job = None,
             }
         }
-        // 3. one map more
-        let now = self.proj.sample().clone();
-        let state = |id: u32| now.selections.iter().find(|s| s.id == id).unwrap();
-        let placed: Vec<u32> = with_map.iter().map(|s| s.id).filter(|id| {
-            let s = state(*id);
-            s.manual || s.aligned || (Some(*id) == base && !now.crosses.is_empty())
-        }).collect();
-        let todo: Vec<u32> = with_map.iter().map(|s| s.id).filter(|id| !placed.contains(id) && !self.align_failed.contains(id)).collect();
-        let mut more = true;
-        if todo.is_empty() {
-            more = false;
-        } else {
-            // the pair with the largest overlap (boxes from the manifests); none placed yet: the oldest map, alone
-            let mut best: Option<(f64, u32, u32, geom::Rect)> = None;
-            for &t in &todo {
-                let Some(bt) = self.map_box(t) else { continue };
-                for &p in &placed {
-                    let Some(bp) = self.map_box(p) else { continue };
-                    let o = geom::Rect { x0: bt.x0.max(bp.x0), y0: bt.y0.max(bp.y0), x1: bt.x1.min(bp.x1), y1: bt.y1.min(bp.y1) };
-                    if o.x1 > o.x0 && o.y1 > o.y0 {
-                        let area = (o.x1 - o.x0) * (o.y1 - o.y0);
-                        if best.as_ref().is_none_or(|b| area > b.0) {
-                            best = Some((area, t, p, o));
-                        }
-                    }
+        let boxed = |n: &Node| -> Option<geom::Rect> {
+            let (w, h) = *self.map_size.get(&n.map)?;
+            let c = [[0.0, 0.0], [w as f64, 0.0], [w as f64, h as f64], [0.0, h as f64]].map(|q| n.refp.apply(q));
+            Some(geom::Rect { x0: c.iter().map(|q| q[0]).fold(f64::MAX, f64::min), y0: c.iter().map(|q| q[1]).fold(f64::MAX, f64::min), x1: c.iter().map(|q| q[0]).fold(f64::MIN, f64::max), y1: c.iter().map(|q| q[1]).fold(f64::MIN, f64::max) })
+        };
+        let key_of = |n: &Node| format!("{}@{:.4},{:.4},{:.6},{:.6}", n.map, n.refp.0[2], n.refp.0[5], n.refp.0[0], n.refp.0[1]);
+        let mut pairs: Vec<(usize, usize, geom::Rect, String)> = vec![];
+        for a in 0..nodes.len() {
+            for b in a + 1..nodes.len() {
+                if nodes[a].fixed && nodes[b].fixed {
+                    continue;
                 }
+                let (Some(ba), Some(bb)) = (boxed(&nodes[a]), boxed(&nodes[b])) else { continue };
+                let o = geom::Rect { x0: ba.x0.max(bb.x0), y0: ba.y0.max(bb.y0), x1: ba.x1.min(bb.x1), y1: ba.y1.min(bb.y1) };
+                if o.x1 <= o.x0 || o.y1 <= o.y0 {
+                    continue;
+                }
+                pairs.push((a, b, o, format!("{}|{}", key_of(&nodes[a]), key_of(&nodes[b]))));
             }
-            let (t, onto) = match &best {
-                Some((_, t, p, ov)) => (*t, Some((*p, *ov))),
-                None => (todo[0], None),
-            };
-            let st = state(t).clone();
-            let mt = cur(&st).unwrap();
-            // its partners: the placed maps it overlaps most (three at most)
-            let mut partners: Vec<(u32, geom::Rect)> = vec![];
-            if let (Some((area, _, _, _)), Some(bt)) = (best.as_ref(), self.map_box(t)) {
-                let mut all: Vec<(f64, u32, geom::Rect)> = placed.iter().filter_map(|&p| {
-                    let bp = self.map_box(p)?;
-                    let o = geom::Rect { x0: bt.x0.max(bp.x0), y0: bt.y0.max(bp.y0), x1: bt.x1.min(bp.x1), y1: bt.y1.min(bp.y1) };
-                    (o.x1 > o.x0 && o.y1 > o.y0).then(|| ((o.x1 - o.x0) * (o.y1 - o.y0), p, o))
-                }).filter(|x| x.0 >= area / 3.0).collect();
-                all.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-                partners = all.into_iter().take(3).map(|x| (x.1, x.2)).collect();
-            }
-            let _ = onto;
-            let wanted: Vec<String> = std::iter::once(mt.clone()).chain(partners.iter().filter_map(|(p, _)| cur(state(*p)))).collect();
-            if wanted.iter().any(|m| self.map_failed.contains(m)) {
-                self.align_failed.insert(t);
-            } else if wanted.iter().any(|m| !self.maps.contains_key(m)) {
-                // read them (the next steps wait)
-                self.need = wanted.into_iter().collect();
+        }
+        let missing: Vec<&(usize, usize, geom::Rect, String)> = pairs.iter().filter(|p| !self.edge_cache.contains_key(&p.3)).collect();
+        if !missing.is_empty() {
+            // a pair whose maps are in memory first (the fewest reads)
+            let loaded = |p: &&(usize, usize, geom::Rect, String)| self.maps.contains_key(&nodes[p.0].map) as u8 + self.maps.contains_key(&nodes[p.1].map) as u8;
+            let p = *missing.iter().max_by_key(|p| loaded(p)).unwrap();
+            let (na, nb) = (&nodes[p.0], &nodes[p.1]);
+            if [&na.map, &nb.map].iter().any(|m| self.map_failed.contains(*m)) {
+                self.edge_cache.insert(p.3.clone(), None);
                 return true;
-            } else {
-                let mut done = false;
-                let mut how: Vec<String> = vec![];
-                let shift = |app: &mut App, sh: P2| {
-                    if let Some(x) = app.proj.selection_mut(t) {
-                        let tr = geom::Affine([1.0, 0.0, sh[0], 0.0, 1.0, sh[1]]);
-                        x.fix = Some(match x.fix {
-                            Some(f) => f.then(&tr),
-                            None => tr,
-                        });
-                    }
-                };
-                // a. onto what the camera sees now
-                if let Some((sh, ncc)) = self.live_shift(&st) {
-                    shift(self, sh);
-                    how.push(format!("onto the live picture {:.2} um (match {:.2})", geom::len(sh), ncc));
-                    done = true;
-                }
-                // b. onto the placed maps it overlaps (the largest overlap and up to two more of at least a third of
-                //    it): the shifts they ask for, averaged by how well and how widely each matches. One neighbour
-                //    alone passes its own small error on down the chain; several hold each other
-                {
-                    let stn = self.proj.sample().selections.iter().find(|s| s.id == t).cloned().unwrap();
-                    let (mut sw, mut sx, mut sy) = (0.0, 0.0, 0.0);
-                    let mut names = vec![];
-                    for (p, ov) in &partners {
-                        let sp = state(*p).clone();
-                        if let (Some((pa_pic, pa)), Some((pb_pic, pb))) = (self.map_of(&sp), self.map_of(&stn)) {
-                            // another objective sits off by tens of um; the same one by the stage's few
-                            let same = sp.objective == st.objective;
-                            let mm = ov.size()[0].min(ov.size()[1]);
-                            let search = if same { (0.2 * mm).clamp(8.0, 40.0) } else { (0.3 * mm).clamp(30.0, 150.0) };
-                            if let Some((sh, ncc)) = align::overlap_shift(&pa_pic.pyr, &pa, &pb_pic.pyr, &pb, ov, search) {
-                                let w = ncc.max(0.05) * (ov.size()[0] * ov.size()[1]).sqrt();
-                                sw += w;
-                                sx += w * sh[0];
-                                sy += w * sh[1];
-                                names.push(format!("{} ({:.2})", sp.name, ncc));
-                            }
-                        }
-                    }
-                    if sw > 0.0 {
-                        let sh = [sx / sw, sy / sw];
-                        shift(self, sh);
-                        how.push(format!("onto {} by {:.2} um", names.join(", "), geom::len(sh)));
-                        done = true;
+            }
+            self.need = [na.map.clone(), nb.map.clone()].into_iter().collect();
+            if let (Some(pa), Some(pb)) = (self.maps.get(&na.map), self.maps.get(&nb.map)) {
+                let (ya, yb, ra, rb, ov) = (pa.pyr.clone(), pb.pyr.clone(), na.refp, nb.refp, p.2);
+                // the same objective: off by the stage's few um; another: by tens
+                let same = state_obj(&smp, na.id) == state_obj(&smp, nb.id);
+                let mm = ov.size()[0].min(ov.size()[1]);
+                let search = if same { (0.2 * mm).clamp(8.0, 40.0) } else { (0.3 * mm).clamp(30.0, 150.0) };
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let r = align::overlap_shift(&ya, &ra, &yb, &rb, &ov, search).map(|(t, c)| (t, c, (ov.size()[0] * ov.size()[1]).sqrt()));
+                    let _ = tx.send(r);
+                });
+                self.edge_job = Some((p.3.clone(), rx));
+            }
+            self.align_progress = Some((pairs.len() - missing.len(), pairs.len()));
+            return true;
+        }
+        self.align_progress = None;
+        // the camera's live picture, once for a new map the camera stands on: where the map belongs right now
+        for n in nodes.iter().filter(|n| !n.fixed) {
+            let s = smp.selections.iter().find(|s| s.id == n.id).unwrap();
+            if !s.aligned && !self.live_tried.contains(&n.map) && self.maps.contains_key(&n.map) {
+                self.live_tried.insert(n.map.clone());
+                if let Some((t, c)) = self.live_shift(s, &n.refp) {
+                    if c > 0.5 {
+                        self.live_anchor.insert(n.map.clone(), t);
                     }
                 }
-                // c. by the lattice's crosses found on the map itself (a shift and a turn)
-                if !done {
-                    let stn = self.proj.sample().selections.iter().find(|s| s.id == t).cloned().unwrap();
-                    if let (Some(l), Some((pic, place))) = (lattice.as_ref(), self.map_of(&stn)) {
-                        if let Ok(a) = align::align_to(l, &st.rect, pic.pyr.base(), &place, None, true) {
-                            if a.rms_um < 1.0 {
-                                how.push(format!("by {} crosses found on it, {:.2} um left", a.crosses, a.rms_um));
-                                if let Some(x) = self.proj.selection_mut(t) {
-                                    x.fix = Some(match x.fix {
-                                        Some(f) => f.then(&a.fix),
-                                        None => a.fix,
-                                    });
-                                }
-                                done = true;
-                            }
-                        }
-                    }
-                }
-                if done || placed.is_empty() {
-                    // (the first map of a sample, with nothing to place it by, is where the others come to)
-                    if let Some(x) = self.proj.selection_mut(t) {
-                        x.aligned = true;
-                    }
-                    if done {
-                        report.push(format!("{}: {}", st.name, how.join(", then ")));
-                    }
-                } else {
-                    self.align_failed.insert(t);
-                    report.push(format!("{}: nothing to place it by (no overlap that matches, no crosses): as stitched; Move it, or mark a cross on it", st.name));
-                }
-                self.sync_crosses(t);
-                touched = true;
             }
         }
+        // 4. every map's shift x at once, least squares (x and y apart: they do not mix):
+        //      sum over overlaps  w (x_b - x_a - d_ab)^2       d: the shift measured, w: how sure (sharp match, wide
+        //    + sum over crosses   W (x + r - R)^2               overlap); r a cross as placed, R where it belongs;
+        //    + the live picture   L (x - t)^2                   maps placed by hand do not move (x = 0);
+        //    + every map          P x^2                         a weak pull to "as the reference", so a map that
+        //                                                       nothing holds stays where it was.
+        //    Overlaps that disagree with the rest (a wrong match) are dropped and it is solved again.
+        let free: Vec<usize> = (0..nodes.len()).filter(|&k| !nodes[k].fixed).collect();
+        let idx: HashMap<usize, usize> = free.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+        let mut edges: Vec<(usize, usize, P2, f64)> = pairs.iter().filter_map(|p| {
+            let (t, c, side) = self.edge_cache.get(&p.3).copied().flatten()?;
+            // sigma about 0.05 um for a sharp match over a wide overlap: w = c^2 side / 100 / 0.05^2
+            Some((p.0, p.1, t, c * c * (side / 100.0).min(4.0) / 0.0025))
+        }).collect();
+        let (w_cross, w_live, w_prior) = (1.0 / 0.1f64.powi(2), 1.0 / 0.3f64.powi(2), 1.0 / 5.0f64.powi(2));
+        let n = free.len();
+        let mut x = vec![[0.0f64; 2]; nodes.len()];
+        let mut dropped = 0usize;
+        for _round in 0..4 {
+            let mut a = vec![0.0f64; n * n];
+            let mut b = vec![[0.0f64; 2]; n];
+            for k in 0..n {
+                a[k * n + k] += w_prior;
+            }
+            for &(p, q, d, w) in &edges {
+                // x_q - x_p = d (the shift to add to q to lay it on p)
+                match (idx.get(&p), idx.get(&q)) {
+                    (Some(&i), Some(&j)) => {
+                        a[i * n + i] += w;
+                        a[j * n + j] += w;
+                        a[i * n + j] -= w;
+                        a[j * n + i] -= w;
+                        for c in 0..2 {
+                            b[j][c] += w * d[c];
+                            b[i][c] -= w * d[c];
+                        }
+                    }
+                    (None, Some(&j)) => {
+                        a[j * n + j] += w;
+                        for c in 0..2 {
+                            b[j][c] += w * d[c];
+                        }
+                    }
+                    (Some(&i), None) => {
+                        a[i * n + i] += w;
+                        for c in 0..2 {
+                            b[i][c] -= w * d[c];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (k, nd) in nodes.iter().enumerate() {
+                let Some(&i) = idx.get(&k) else { continue };
+                for (r, t) in &nd.anchors {
+                    a[i * n + i] += w_cross;
+                    for c in 0..2 {
+                        b[i][c] += w_cross * (t[c] - r[c]);
+                    }
+                }
+                if let Some(t) = self.live_anchor.get(&nd.map) {
+                    a[i * n + i] += w_live;
+                    for c in 0..2 {
+                        b[i][c] += w_live * t[c];
+                    }
+                }
+            }
+            let Some(sol) = align::solve_spd(&a, &b, n) else { break };
+            for (i, &k) in free.iter().enumerate() {
+                x[k] = sol[i];
+            }
+            // the overlaps that disagree: far beyond the others' scatter
+            let res: Vec<f64> = edges.iter().map(|&(p, q, d, _)| geom::len(geom::sub(geom::sub(x[q], x[p]), d))).collect();
+            let mut sorted = res.clone();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let med = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+            let lim = (5.0 * 1.4826 * med).max(0.4);
+            let keep: Vec<bool> = res.iter().map(|r| *r <= lim).collect();
+            if keep.iter().all(|k| *k) {
+                break;
+            }
+            dropped += keep.iter().filter(|k| !**k).count();
+            edges = edges.into_iter().zip(keep).filter(|(_, k)| *k).map(|(e, _)| e).collect();
+        }
+        // 5. placed: reference, then the shift; the crosses go with their maps
+        let mut moved_most = (0.0f64, String::new());
+        let mut lonely = vec![];
+        for (k, nd) in nodes.iter().enumerate() {
+            if nd.fixed {
+                continue;
+            }
+            let fix = nd.pre.then(&geom::Affine([1.0, 0.0, x[k][0], 0.0, 1.0, x[k][1]]));
+            let before = smp.selections.iter().find(|s| s.id == nd.id).and_then(|s| s.fix).unwrap_or(geom::Affine::ID);
+            let c = self.map_box(nd.id).map(|r| r.center()).unwrap_or([0.0, 0.0]);
+            let d = geom::len(geom::sub(fix.apply(c), before.apply(c)));
+            let was = smp.selections.iter().find(|s| s.id == nd.id).is_some_and(|s| s.aligned);
+            if was && d > moved_most.0 {
+                moved_most = (d, nd.name.clone());
+            }
+            let held = !nd.anchors.is_empty() || edges.iter().any(|e| e.0 == k || e.1 == k) || self.live_anchor.contains_key(&nd.map);
+            if !held {
+                lonely.push(nd.name.clone());
+            }
+            if let Some(s) = self.proj.selection_mut(nd.id) {
+                s.fix = Some(fix);
+                s.aligned = true;
+            }
+            self.sync_crosses(nd.id);
+            touched = true;
+        }
+        let rms = |v: Vec<f64>| if v.is_empty() { 0.0 } else { (v.iter().map(|e| e * e).sum::<f64>() / v.len() as f64).sqrt() };
+        let eres: Vec<f64> = edges.iter().map(|&(p, q, d, _)| geom::len(geom::sub(geom::sub(x[q], x[p]), d))).collect();
+        let emax = eres.iter().cloned().fold(0.0, f64::max);
+        let cres: Vec<f64> = nodes.iter().enumerate().flat_map(|(k, nd)| nd.anchors.iter().map(move |(r, t)| (k, *r, *t))).map(|(k, r, t)| geom::len(geom::sub(geom::add(r, x[k]), t))).collect();
+        let mut line = format!("{} maps together: {} overlaps agree to {:.3} um rms ({:.3} worst)", nodes.len(), edges.len(), rms(eres), emax);
+        if !cres.is_empty() {
+            line += &format!(", {} crosses to {:.3} um rms", cres.len(), rms(cres));
+        }
+        if dropped > 0 {
+            line += &format!(", {dropped} overlap(s) that did not agree left out");
+        }
+        if moved_most.0 > 0.05 {
+            line += &format!("; placed maps moved {:.2} um at most ({})", moved_most.0, moved_most.1);
+        }
+        if !lonely.is_empty() {
+            line += &format!("; nothing holds {} (no overlap that matches, no crosses): as stitched", lonely.join(", "));
+        }
+        report.push(line);
+        // the overlaps measured kept with the project: opened again, nothing is measured twice
+        let kept: HashMap<&String, &Option<(P2, f64, f64)>> = self.edge_cache.iter().filter(|(k, _)| pairs.iter().any(|p| &p.3 == *k)).collect();
+        if let Ok(t) = serde_json::to_vec(&kept) {
+            let _ = std::fs::write(self.proj.path("align_overlaps.json"), t);
+        }
+        self.align_stats = Some(format!("overlaps {:.3} um rms, worst {:.3}", rms(edges.iter().map(|&(p, q, d, _)| geom::len(geom::sub(geom::sub(x[q], x[p]), d))).collect()), emax));
+        let more = false;
+        let now = self.proj.sample().clone();
         if !more {
             self.need.clear();
             // the lattice against the base map, once: are its crosses where the lattice puts them?
@@ -1662,6 +1755,13 @@ impl App {
         if self.auto_sample != Some(self.proj.active) {
             // another sample (or the start): nothing changed, only what is looked at
             self.auto_sample = Some(self.proj.active);
+            if let Ok(t) = std::fs::read(self.proj.path("align_overlaps.json")) {
+                if let Ok(m) = serde_json::from_slice::<HashMap<String, Option<(P2, f64, f64)>>>(&t) {
+                    for (k, v) in m {
+                        self.edge_cache.entry(k).or_insert(v);
+                    }
+                }
+            }
             if self.proj.sample().lattice.is_none() {
                 let _ = self.proj.sample_mut().refit();
             }

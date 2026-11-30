@@ -640,6 +640,9 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
         if changed {
             app.changed();
         }
+        if let Some(t) = &app.align_stats {
+            ui.label(RichText::new(format!("maps together: {t}")).size(11.0).weak());
+        }
         if let (true, Some((t, ok))) = (app.proj.sample().lattice.is_some(), app.lattice_check.clone()) {
             ui.label(RichText::new(t).size(11.0).color(if ok { Color32::from_rgb(120, 200, 140) } else { Color32::from_rgb(240, 170, 60) }));
         }
@@ -1071,6 +1074,11 @@ pub fn status(app: &mut App, ui: &mut egui::Ui) {
                     ui.spinner();
                     ui.label(RichText::new(t).color(Color32::from_rgb(240, 200, 90)));
                 }
+            }
+            if let Some((k, n)) = app.align_progress {
+                ui.separator();
+                ui.spinner();
+                ui.label(RichText::new(format!("placing maps: overlap {k} of {n}")).color(Color32::from_rgb(240, 200, 90)));
             }
             if let Some(p) = app.link.stage_pos() {
                 ui.separator();
