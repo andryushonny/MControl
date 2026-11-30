@@ -113,6 +113,8 @@ pub struct Loaded {
     full: Option<Arc<Pyramid>>,
     /// the whole map read at 1/div of its resolution (too large)
     div: usize,
+    /// where its pixels are in the drawing (MStitch solved every frame on it) and how true it is
+    drawing: Option<(geom::Affine, serde_json::Value)>,
 }
 
 /// MC_PROFILE=1: the time each part of a frame takes, printed every 300 frames (mean and worst, ms).
@@ -180,6 +182,8 @@ pub struct App {
     pub maps: HashMap<String, Picture>,
     /// each map's placement as stitched (map pixel -> stage), before Align's correction
     pub map_raw: HashMap<String, geom::Affine>,
+    /// maps MStitch placed on the drawing: map px -> drawing um, and its quality block
+    pub map_drawing: HashMap<String, (geom::Affine, serde_json::Value)>,
     /// each map's size in pixels (from its manifest)
     pub map_size: HashMap<String, (usize, usize)>,
     /// each map's small copy and how many map pixels one of its pixels is: always in memory, drawn from afar
@@ -388,6 +392,7 @@ impl App {
             focus: None,
             maps: HashMap::new(),
             map_raw: HashMap::new(),
+            map_drawing: HashMap::new(),
             map_size: HashMap::new(),
             overviews: HashMap::new(),
             want_full: Default::default(),
@@ -907,8 +912,12 @@ impl App {
                 }).collect(),
                 None => vec![],
             };
+            // placed on the drawing by MStitch (crosses named through this lattice): there exactly, held
+            let drawn = lattice.as_ref().and_then(|l| self.drawn_fix(&m, raw, l));
             let pre = if s.manual {
                 s.fix.unwrap_or(geom::Affine::ID)
+            } else if let Some(f) = drawn {
+                f
             } else {
                 match own.len() {
                     0 => geom::Affine::ID,
@@ -928,7 +937,7 @@ impl App {
                     }
                 }
             }
-            nodes.push(Node { id: s.id, map: m, refp: raw.then(&pre), pre, fixed: s.manual, anchors, name: s.name.clone() });
+            nodes.push(Node { id: s.id, map: m, refp: raw.then(&pre), pre, fixed: s.manual || drawn.is_some(), anchors, name: s.name.clone() });
         }
         // 3. the overlaps: every pair of maps over the same place, the shift between them measured on the pictures,
         //    once (kept while neither map nor its reference changes). In the background, one pair at a time
@@ -1570,12 +1579,13 @@ impl App {
             let max_px = self.map_max_px;
             std::thread::spawn(move || {
                 let r = (|| -> Result<Loaded, String> {
-                    let (w, h, raw, _, _) = scan::load_manifest(&dir)?;
+                    let (w, h, raw, _, man) = scan::load_manifest(&dir)?;
+                    let drawing = scan::drawing_of(&man);
                     let small = scan::read_overview(&dir);
                     if !whole {
                         if let Some((mut o, k)) = small {
                             o.balance(wb);
-                            return Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: None, div: 1 });
+                            return Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: None, div: 1, drawing });
                         }
                     }
                     let (mut img, _, _, div) = scan::load_map_max(&dir, max_px)?;
@@ -1591,7 +1601,7 @@ impl App {
                     };
                     o.balance(wb);
                     img.balance(wb);
-                    Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: whole.then(|| Arc::new(Pyramid::new(img))), div })
+                    Ok(Loaded { raw, size: (w, h), over: (Arc::new(Pyramid::new(o)), k), full: whole.then(|| Arc::new(Pyramid::new(img))), div, drawing })
                 })();
                 let _ = tx.send((m, r));
             });
@@ -1601,6 +1611,14 @@ impl App {
             match r {
                 Ok(l) => {
                     self.map_raw.insert(m.clone(), l.raw);
+                    match &l.drawing {
+                        Some(d) => {
+                            self.map_drawing.insert(m.clone(), d.clone());
+                        }
+                        None => {
+                            self.map_drawing.remove(&m);
+                        }
+                    }
                     self.map_size.insert(m.clone(), l.size);
                     let k = l.over.1;
                     let a = l.raw.0;
@@ -1803,7 +1821,58 @@ impl App {
             anchor_radius_um: self.proj.sample().lattice.as_ref().map(|l| self.proj.sample().cross_radius_um(l)).unwrap_or(10.0),
             reference: self.reference_for(sel),
             design: self.design_for(sel),
+            average: self.proj.scan.average_frames.max(1),
+            drawing: self.drawing_for(sel),
         }
+    }
+
+    /// A map MStitch placed on the drawing, with the crosses named through the sample's lattice: its fix
+    /// (stage of its scan -> where it belongs), from its pixels' place in the drawing back through the lattice.
+    pub fn drawn_fix(&self, map: &str, raw: geom::Affine, l: &geom::Lattice) -> Option<geom::Affine> {
+        let (dpx, q) = self.map_drawing.get(map)?;
+        if q["bundle_numbering"].as_str() != Some("lattice") {
+            return None;
+        }
+        let d = self.proj.sample().design.as_ref()?;
+        // map px -> drawing -> lattice (i, j) -> stage, at three points: an affine
+        let f = |p: P2| {
+            let x = dpx.apply(p);
+            l.at(1.0 + (x[0] - d.origin[0] - 0.1) / d.pitch[0], 1.0 + (x[1] - d.origin[1] - 0.1) / d.pitch[1])
+        };
+        let (o, ex, ey) = (f([0.0, 0.0]), f([1.0, 0.0]), f([0.0, 1.0]));
+        let to_place = geom::Affine([ex[0] - o[0], ey[0] - o[0], o[0], ex[1] - o[1], ey[1] - o[1], o[1]]);
+        // fix: the scan's stage -> place = to_place after raw undone
+        Some(raw.inverse().then(&to_place))
+    }
+
+    /// The drawing for MStitch to find and name the crosses itself and place every frame in the drawing's
+    /// coordinates: the sample's built-in drawing; where the sample lies on the stage from its lattice, if it
+    /// has one (stage of this scan -> this selection's fix -> lattice (i, j) -> the drawing's cross (i, j)).
+    pub fn drawing_for(&self, sel: &project::Selection) -> Option<scan::DrawingRef> {
+        let smp = self.proj.sample();
+        let d = smp.design.as_ref()?;
+        let key = crate::litho::key(&d.name)?;
+        let n = d.n;
+        let mut lo = [d.origin[0] - 30.0, d.origin[1] - 30.0];
+        let mut hi = [d.origin[0] + (n[0] as f64 - 1.0) * d.pitch[0] + 30.0, d.origin[1] + (n[1] as f64 - 1.0) * d.pitch[1] + 30.0];
+        let prior = smp.true_lattice().map(|l| {
+            let fix = sel.fix.unwrap_or(geom::Affine::ID);
+            let f = |p: P2| {
+                let c = l.coords(fix.apply(p));
+                [d.origin[0] + (c[0] - 1.0) * d.pitch[0] + 0.1, d.origin[1] + (c[1] - 1.0) * d.pitch[1] + 0.1]
+            };
+            let (o, ex, ey) = (f([0.0, 0.0]), f([1.0, 0.0]), f([0.0, 1.0]));
+            geom::Affine([ex[0] - o[0], ey[0] - o[0], o[0], ex[1] - o[1], ey[1] - o[1], o[1]])
+        });
+        if let Some(a) = prior {
+            // only the part over this selection (and a field round it): the file stays small
+            let r = &sel.rect;
+            let fw = self.proj.optics_of(sel).field_um();
+            let c = [[r.x0 - fw[0], r.y0 - fw[1]], [r.x1 + fw[0], r.y0 - fw[1]], [r.x0 - fw[0], r.y1 + fw[1]], [r.x1 + fw[0], r.y1 + fw[1]]].map(|p| a.apply(p));
+            lo = [c.iter().map(|p| p[0]).fold(f64::MAX, f64::min) - 20.0, c.iter().map(|p| p[1]).fold(f64::MAX, f64::min) - 20.0];
+            hi = [c.iter().map(|p| p[0]).fold(f64::MIN, f64::max) + 20.0, c.iter().map(|p| p[1]).fold(f64::MIN, f64::max) + 20.0];
+        }
+        Some(scan::DrawingRef { key, name: d.name.clone(), origin: d.origin, pitch: d.pitch, n: [n[0] as usize, n[1] as usize], lo, hi, stage_to_drawing: prior })
     }
 
     /// The sample's drawing over this selection (built-in drawings only), to pin the frames that show its marks:

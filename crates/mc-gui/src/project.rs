@@ -58,6 +58,10 @@ pub struct Selection {
     /// put there by hand (Move): Align does not touch it, the other maps come onto it
     #[serde(default)]
     pub manual: bool,
+    /// placed by MStitch on the drawing itself (its crosses found and named, every frame solved in the
+    /// drawing's coordinates): held there like a map moved by hand, its crosses still count for the lattice
+    #[serde(default)]
+    pub drawn: bool,
     /// (old projects; every selection with a map is cut now)
     #[serde(default)]
     pub cut: bool,
@@ -351,6 +355,16 @@ pub struct ScanSettings {
     /// export: the folder's name under export/ (the same name again overwrites it); empty: sample and time
     #[serde(default)]
     pub export_name: String,
+    /// frames averaged at every place of a scan (noise down by its square root: the faint texture of the
+    /// substrate starts to match)
+    #[serde(default = "average_frames")]
+    pub average_frames: usize,
+    /// a map is accepted when its held-out crosses are all within this of the drawing (um)
+    #[serde(default = "accept_um")]
+    pub accept_um: f64,
+    /// settings brought to precise stitching once (0.9: overlap, settling, averaging)
+    #[serde(default)]
+    pub precise_v: u32,
     /// blurred: less sharp than this part of the last sharp frames
     #[serde(default = "focus_drop")]
     pub focus_drop: f64,
@@ -384,7 +398,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.35, settle_ms: 30.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new() }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
     }
 }
 
@@ -495,6 +509,14 @@ impl Project {
             p.samples.push(Sample::new("Sample 1"));
         }
         p.active = p.active.min(p.samples.len() - 1);
+        // brought to precise stitching once (speed given for accuracy): half the field overlapping, the stage
+        // let settle, frames averaged
+        if p.scan.precise_v < 1 {
+            p.scan.overlap_quality = p.scan.overlap_quality.max(0.5);
+            p.scan.settle_ms = p.scan.settle_ms.max(150.0);
+            p.scan.average_frames = p.scan.average_frames.max(4);
+            p.scan.precise_v = 1;
+        }
         // the objectives' flat fields (a missing or broken file: none)
         for o in p.objectives.iter_mut() {
             if let Some(f) = &o.flat_file {
@@ -547,6 +569,7 @@ impl Project {
             export: false,
             aligned: false,
             manual: false,
+            drawn: false,
             cut: true,
             scans: vec![],
             fix: None,
@@ -593,6 +616,14 @@ impl Design {
             Design { name: "E-beam 56 x 56, 90 um (el_lit_mark)".into(), origin: [-2528.144, -2436.398], pitch: [90.0, 90.0], n: [56, 56] },
         ]
     }
+}
+
+fn average_frames() -> usize {
+    4
+}
+
+fn accept_um() -> f64 {
+    0.1
 }
 
 fn zscale_dz() -> f64 {

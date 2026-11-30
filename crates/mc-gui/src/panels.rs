@@ -274,6 +274,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 let tags = app.proj.tags.clone();
                 let focused = app.focus == Some(app.proj.sample().selections[k].id);
                 let mut changed = false;
+                let accept = app.proj.scan.accept_um;
                 let frame = egui::Frame::group(ui.style()).fill(if focused { Color32::from_gray(48) } else { Color32::TRANSPARENT });
                 let shown = frame.show(ui, |ui| {
                     // every card as wide as the panel
@@ -366,6 +367,24 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         if !how.is_empty() && s.best_scan().is_some() {
                             ui.label(RichText::new(format!("{how}: {:+.2}, {:+.2} um", d[0] - c[0], d[1] - c[1])).size(11.0).color(if s.manual { Color32::from_rgb(230, 190, 90) } else { Color32::from_rgb(120, 200, 140) }));
                         }
+                    }
+                    // placed on the drawing by MStitch: how true (held-out crosses), against what the work needs
+                    if let Some((_, q)) = s.best_scan().and_then(|sc| sc.map.as_ref()).and_then(|m| app.map_drawing.get(m)) {
+                        let med = q["bundle_loo_median_um"].as_f64();
+                        let worst = q["bundle_loo_max_um"].as_f64();
+                        let n = q["bundle_crosses"].as_u64().unwrap_or(0);
+                        let prov = q["bundle_numbering"].as_str() == Some("provisional");
+                        let lim = accept;
+                        let (txt, col) = match (med, worst) {
+                            (Some(m), Some(w)) => (format!("drawing: {n} crosses, held out {m:.3} um, worst {w:.3}{}", if prov { " (numbers provisional)" } else { "" }),
+                                                   if w <= lim { Color32::from_rgb(120, 200, 140) } else { Color32::from_rgb(235, 90, 80) }),
+                            _ => (format!("drawing: {n} crosses, too few to check{}", if prov { " (numbers provisional)" } else { "" }), Color32::from_rgb(240, 170, 60)),
+                        };
+                        ui.label(RichText::new(txt).size(11.0).color(col)).on_hover_text(format!(
+                            "MStitch found and named the drawing's crosses on the frames and solved every frame in the drawing's coordinates.\n\
+                             Held out: each cross left out in turn, the rest solved again, and the left-out cross predicted from its frames: how far a point of this map can be from where the drawing has it.\n\
+                             Red: worse than {lim} um (Settings: accept).{}",
+                            if prov { "\nNumbers provisional: the sample's lattice was not known when it was stitched (the distances are the drawing's, which cross is which is not); with a lattice, Stitch again." } else { "" }));
                     }
                     if let Some(w) = s.best_scan().map(|sc| sc.note.clone()).filter(|n| !n.is_empty()) {
                         // one line; the whole note on hover
@@ -765,7 +784,13 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             });
             ui.end_row();
             ui.label("Overlap");
-            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.6)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality)").changed();
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.7)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality). Half the field (0.5): every place in two frames each way, crosses in many").changed();
+            ui.end_row();
+            ui.label("Frames averaged");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.average_frames, 1..=16)).on_hover_text("at every place, the noise down by the square root: the faint texture of bare substrate starts to match. Each one more exposure").changed();
+            ui.end_row();
+            ui.label("Accept, um");
+            changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.accept_um).speed(0.01).range(0.01..=5.0)).on_hover_text("a map on the drawing is red on its card when a held-out cross is further than this from the drawing").changed();
             ui.end_row();
             ui.label("Quality rounds");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.quality_rounds, 1..=9)).on_hover_text("each scanned and stitched anew, differently (shifted grid, overlap, order); the best is kept. Quick: 1").changed();

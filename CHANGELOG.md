@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+Stitching for lithography: every frame placed in the drawing's own coordinates by the crosses MStitch finds on the frames, no hand in it.
+- Needs MStitch 0.9.0 (installed by itself on the next start).
+- Every stitch of a sample with a built-in drawing gets reference/drawing.json: the drawing's outlines over the selection, its lattice, and where the sample lies on the stage (from the sample's lattice, through the selection's fix). MStitch finds the crosses on the raw frames, names each by the lattice, and solves every frame, the camera and the stage at once in the drawing's coordinates; it holds the crosses out one fifth at a time to tell how true the map is.
+- Such a map is placed exactly where the drawing has it (its pixels -> drawing -> lattice -> stage) and held there like a map moved by hand; its crosses still count for the lattice.
+- On its card: "drawing: N crosses, held out <median> um, worst <worst>", red when the worst is above Settings: Accept (0.1 um by default). Without a lattice when it was stitched the numbers are provisional (the distances are the drawing's).
+- Scanning for accuracy (set once in every project, changeable in Settings): overlap half the field, the stage let settle 150 ms, 4 frames averaged at every place (Frames averaged).
+
 ## 0.8.0
 - Needs MStitch 0.8.0 (installed by itself on the next start).
 - Every stitch gets the sample's lithography drawing over the selection (built-in drawings: E-beam 56 x 56, Optical 30 x 30): rendered beside the frames (reference/design.png, metal bright, at twice the camera's pixel) where the lattice puts it, and MStitch pins each frame that shows marks (crosses, numbers) where the drawing has them. Together with the coarser map (0.7.0): frames with marks go by the drawing, frames with objects by the coarser map, the rest by their overlaps.
