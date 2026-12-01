@@ -283,9 +283,24 @@ impl Sample {
             self.lattice = None;
             return Ok(());
         }
-        // the crosses found by "Fit to all crosses", while the signed ones are still those
+        // the crosses found by "Fit to all crosses", while the signed ones are still those: grown outwards from
+        // the signed ones, each taken only if it lies within 1.5 um of the lattice through those taken so far (a
+        // cross numbered wrong, as in a project whose lattice had drifted, is left out instead of bending it)
         if self.auto_valid() {
-            marks.extend(self.auto_marks.iter().cloned());
+            let signed = marks.clone();
+            let dist = |k: [i32; 2]| signed.iter().map(|s| (s.1[0] - k[0]).abs().max((s.1[1] - k[1]).abs())).min().unwrap_or(0);
+            let mut auto: Vec<(P2, [i32; 2])> = self.auto_marks.iter().filter(|a| !signed.iter().any(|s| s.1 == a.1)).cloned().collect();
+            auto.sort_by_key(|a| dist(a.1));
+            let mut l = self.fit_marks(&marks)?;
+            for (k, a) in auto.iter().enumerate() {
+                if crate::geom::len(crate::geom::sub(a.0, l.at(a.1[0] as f64, a.1[1] as f64))) < 1.5 {
+                    marks.push(*a);
+                    // refit now and then (the lattice good further out as more crosses hold it)
+                    if k % 4 == 3 {
+                        l = self.fit_marks(&marks)?;
+                    }
+                }
+            }
         }
         // the drawing's crosses are square: the lattice is too (shift, turn, one pitch; maybe mirrored)
         let fit = self.fit_marks(&marks);
@@ -545,6 +560,21 @@ impl Project {
         if p.scan.x_v < 2 {
             p.scan.stitcher = "mstitchx".into();
             p.scan.x_v = 2;
+        }
+        // 0.13.1: the regions MStitchX asked for again were made into "<name> reshoot" selections; the scan now
+        // takes such frames again itself. Those never scanned go (with their place in the queue); scanned ones stay
+        let mut gone: Vec<u32> = vec![];
+        for smp in p.samples.iter_mut() {
+            smp.selections.retain(|s| {
+                let auto = s.name.ends_with(" reshoot") && s.scans.is_empty();
+                if auto {
+                    gone.push(s.id);
+                }
+                !auto
+            });
+        }
+        if !gone.is_empty() {
+            p.queue.retain(|t| !gone.contains(&t.selection));
         }
         // the objectives' flat fields (a missing or broken file: none)
         for o in p.objectives.iter_mut() {

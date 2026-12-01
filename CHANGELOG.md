@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1
+- No more "<selection> reshoot" selections: selections are made only by the operator. Those made before and never scanned are removed (with their place in the queue); scanned ones stay.
+- Frames that did not come right are taken again by the scan itself, without leaving the snake: after the last row MStitchX says which frames it wants (placed by the stage alone, soft), and the stage goes the same path back (rows in reverse order, each run the way it was) stopping only at those. A place still wrong after that gets the overlap raised there: frames half a step to each side and half a row above and below, on the same way back. What stays wrong (bare substrate) is placed by the stage and said so. Restitching an old scan takes nothing again. MStitchX 0.3.6.
+- The log: a line after every row of the scan (frames, s/frame), and MStitchX's summary every 25 frames and after each pass (frames held by pictures, on the stage alone, soft, replaced; pairs accepted by method and rejected; islands; how well the pairs agree; s/frame split into preparation and matching; frames behind). No line per flagged frame.
+- Crosses found by "Fit to all crosses" in an older project are taken only if they lie on the lattice of the signed crosses (grown outwards from them): a wrongly numbered one is left out, not bending the lattice.
+
 ## 0.13.0
 - Stitching on the fly: MStitchX is the stitcher by default (projects switched to it). During the snake every new frame is matched to its neighbours at once and the frames are solved in small portions as they come (every 5 frames, further apart on big maps), so after the scan only a short pass and the map are left. MStitchX 0.3.5.
 - The graphics card and the processor kept busy together: two stitches run at once (one matches on the card while the other reads, prepares and keeps its books on the processor), each with its part of the card's memory; a third waits. Short of memory on the card, a stitch keeps fewer frames on it and goes on.

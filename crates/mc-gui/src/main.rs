@@ -1840,16 +1840,9 @@ impl App {
                 merged.push((id, r, why));
             }
         }
-        for (id, r, why) in merged {
-            let Some(parent) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { continue };
-            let nid = self.proj.add_selection(r);
-            if let Some(ns) = self.proj.selection_mut(nid) {
-                ns.name = format!("{} reshoot", parent.name);
-                ns.objective = parent.objective.clone();
-            }
-            self.enqueue(nid, project::Mode::Quality);
-            self.message = format!("MStitchX asks for a region of {} again ({why}): queued as {} reshoot, Play starts it", parent.name, parent.name);
-        }
+        // selections are made only by the operator: frames that did not come right are taken again by the scan
+        // itself (the pass back along the snake), nothing is queued
+        let _ = merged;
         for k in finished.into_iter().rev() {
             let j = self.jobs.remove(k);
             let jb = j.lock().unwrap();

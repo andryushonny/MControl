@@ -173,10 +173,8 @@ fn handle(m: &Value, job: &Arc<Mutex<Job>>, link: &Arc<Link>, result: &Arc<Mutex
                 "exposure" => link.call(json!({"cmd": "exposure", "ms": a["ms"].as_f64().unwrap_or(20.0)})).map_err(|e| e.to_string()),
                 "light" => link.call(json!({"cmd": "light", "level": a["level"].as_u64().unwrap_or(0)})).map_err(|e| e.to_string()),
                 // a region again: the operator's side queues it (Play starts it)
-                "reshoot" | "repeat_row" => {
-                    job.lock().unwrap().requests.push(m.clone());
-                    Ok(json!({"queued": true}))
-                }
+                // no regions queued as selections: the scan takes frames again itself, on the pass back
+                "reshoot" | "repeat_row" => Ok(json!({"queued": false})),
                 other => Err(format!("unknown request {other}")),
             };
             Some(match r {
@@ -192,8 +190,10 @@ fn handle(m: &Value, job: &Arc<Mutex<Job>>, link: &Arc<Link>, result: &Arc<Mutex
             job.lock().unwrap().preview = m["map"].as_str().map(PathBuf::from);
             None
         }
-        "flag" => {
-            job.lock().unwrap().log.push(format!("MStitchX: frame {} {}", m["frame"], m["reason"].as_str().unwrap_or("")));
+        // single frames flagged: counted in MStitchX's summary lines, not one log line each
+        "flag" => None,
+        "retake" => {
+            job.lock().unwrap().x_retake = Some(m["frames"].as_array().cloned().unwrap_or_default());
             None
         }
         "log" | "error" => {

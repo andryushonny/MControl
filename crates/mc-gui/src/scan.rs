@@ -138,6 +138,8 @@ pub struct Job {
     pub requests: Vec<Value>,
     pub x_status: Option<Value>,
     pub preview: Option<PathBuf>,
+    /// MStitchX's answer: the frames it wants again (id, why, x, y), for the pass back along the snake
+    pub x_retake: Option<Vec<Value>>,
 }
 
 impl Job {
@@ -382,6 +384,7 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
         requests: vec![],
         x_status: None,
         preview: None,
+        x_retake: None,
     }));
     let j2 = job.clone();
     std::thread::Builder::new()
@@ -457,6 +460,19 @@ fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path,
     for e in std::fs::read_dir(frames_dir).map_err(|e| e.to_string())?.filter_map(|e| e.ok()) {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some(stem) = name.strip_suffix(".json") else { continue };
+        // frames taken again on the pass back: fed as they were on the scan (after the frames they stand in for)
+        if stem.starts_with("retake") {
+            let npy = frames_dir.join(format!("{stem}.npy"));
+            let Ok(mut m) = std::fs::read(e.path()).map_err(|e| e.to_string()).and_then(|d| serde_json::from_slice::<Value>(&d).map_err(|e| e.to_string())) else { continue };
+            let Some(id) = m["x_id"].as_u64() else { continue };
+            if !npy.exists() {
+                continue;
+            }
+            m["id"] = json!(id);
+            let t = m["t_exp_start"].as_f64().unwrap_or(f64::MAX);
+            frames.push((t, name, npy, m));
+            continue;
+        }
         let Some(rc) = stem.strip_prefix('r') else { continue };
         let Some((j, i)) = rc.split_once("_c") else { continue };
         let (Ok(j), Ok(i)) = (j.parse::<usize>(), i.parse::<usize>()) else { continue };
@@ -528,6 +544,7 @@ pub fn restitch(link: Arc<Link>, selection: u32, mode: Mode, s: Settings, frames
         requests: vec![],
         x_status: None,
         preview: None,
+        x_retake: None,
     }));
     let j2 = job.clone();
     std::thread::Builder::new()
@@ -574,104 +591,252 @@ fn run(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path
                 while job.lock().unwrap().pause && !job.lock().unwrap().stop {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                // in focus where it can be found; z from the surface measured so far
-                let z = focus.predict(p[0], p[1], z_start);
-                if !s.focus.marks.is_empty() {
-                    // focus points set by hand: the search window goes with them
-                    focus.center = Some(z);
-                }
-                let mut shot = focus.shot(link, p[0], p[1], z, &|| job.lock().unwrap().stop)?;
-                // focus at the edge of the whole range: the operator is asked (the scan waits), then this frame
-                // again from where they left z
-                if shot.blurred && s.focus.ask {
-                    {
-                        let mut jb = job.lock().unwrap();
-                        jb.pause = true;
-                        jb.ask = Some(format!("focus not found within the range at ({:.0}, {:.0}) um: focus by hand (. and , keys), then Play; or widen the range in Settings", p[0], p[1]));
-                    }
-                    while job.lock().unwrap().pause && !job.lock().unwrap().stop {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    if job.lock().unwrap().stop {
-                        return Err("stopped".into());
-                    }
-                    let zh = link.stage_pos().map(|q| q[2]).unwrap_or(shot.z);
-                    focus.center = Some(zh);
-                    shot = focus.shot(link, p[0], p[1], zh, &|| job.lock().unwrap().stop)?;
-                }
-                // more frames at the same place, averaged: the noise down by the square root of their number
-                if s.average > 1 {
-                    let mut acc: Vec<u32> = shot.sensor.v.iter().map(|&v| v as u32).collect();
-                    let mut k = 1u32;
-                    for _ in 1..s.average {
-                        let Ok(f2) = link.snap(json!({"x": p[0], "y": p[1], "z": shot.z, "settle_ms": 0.0})) else { break };
-                        let Ok(s2) = pixels::unpack(&f2.meta, &f2.data) else { break };
-                        if s2.v.len() != acc.len() {
-                            break;
-                        }
-                        for (a, &v) in acc.iter_mut().zip(&s2.v) {
-                            *a += v as u32;
-                        }
-                        k += 1;
-                    }
-                    if k > 1 {
-                        for (o, a) in shot.sensor.v.iter_mut().zip(&acc) {
-                            *o = ((*a + k / 2) / k) as u16;
-                        }
-                    }
-                }
-                let f = shot.frame.clone();
-                if shot.probes > 0 {
-                    job.lock().unwrap().log.push(format!("focus at ({:.0}, {:.0}): z {:.1} um after {} frames, sharpness {:.2}", p[0], p[1], shot.z, shot.probes, shot.sharpness));
-                }
-                // the lens's distortion out before stitching: MStitch gets frames with straight lines
-                // the flat field first (it belongs to the sensor), then the distortion
-                let mut raw = shot.sensor;
-                let flat = s.optics.flat.as_ref().is_some_and(|fl| fl.apply(&mut raw, s.optics.flat_strength as f32));
-                // the scale at this frame's focus brought back to the scan's start (a lens not telecentric)
-                let mag = 1.0 + s.optics.scale_per_um * (shot.z - z_start);
-                let sensor = raw.undistorted_scaled(&s.optics, mag);
-                let mut meta = f.meta.clone();
-                if flat {
-                    meta["flat_corrected"] = json!(true);
-                }
-                meta["row"] = json!(j);
-                meta["col"] = json!(i);
-                meta["dir"] = json!(sgn as i32);
-                // the side each axis was last approached from: x along the row's direction, y always from below
-                // (the first row from back_um below, each next row a step up): MStitchX measures the backlash of
-                // each axis from the frames approached from the minus side
-                meta["approach"] = json!([sgn as i32, 1]);
-                meta["plan_um"] = json!(p);
-                meta["sharpness"] = json!(shot.sharpness);
-                if mag != 1.0 {
-                    meta["scale_corrected"] = json!(mag);
-                }
-                if s.optics.distorted() {
-                    meta["undistorted_k"] = json!(s.optics.k);
-                    meta["undistorted_zoom"] = json!(s.optics.zoom());
-                }
-                let stem = dir.join(format!("r{j:03}_c{i:03}"));
-                sensor.save(&meta, &stem).map_err(|e| e.to_string())?;
-                if let Some(p) = x {
-                    let mut m = meta.clone();
-                    m["id"] = json!(j * 100_000 + i);
-                    m["fmt"] = json!(sensor.fmt);
-                    p.send(&json!({"type": "frame", "path": crate::stitchx::frame_path(&stem), "meta": m}));
-                }
-                let mut thumb = sensor.rgb(4);
-                thumb.balance(s.wb);
-                let thumb = Arc::new(thumb);
-                let xyz = f.xyz();
-                let mut jb = job.lock().unwrap();
-                jb.done += 1;
-                jb.thumbs.push(([xyz[0], xyz[1]], thumb, 8.0));
+                let id = (j * 100_000 + i) as u64;
+                shoot(link, job, s, dir, x, &mut focus, z_start, *p, Take { row: j, col: i, sgn, ay: 1, id, stem: format!("r{j:03}_c{i:03}"), retake_of: None })?;
             }
             Ok(())
         })();
         let _ = link.call(json!({"cmd": "end"}));
         r?;
+        {
+            let jb = job.lock().unwrap();
+            let el = jb.started.elapsed().as_secs_f64();
+            let line = format!("scanned row {}/{}: {}/{} frames, {:.2} s/frame", j + 1, rows.len(), jb.done, jb.total, el / jb.done.max(1) as f64);
+            drop(jb);
+            job.lock().unwrap().log.push(line);
+        }
     }
+    if let Some(xp) = x {
+        retake(link, job, rows, s, dir, xp, &mut focus, z_start)?;
+    }
+    Ok(())
+}
+
+/// MStitchX's question after the snake: which frames to take again (blocks until it has stitched every frame
+/// sent; None: no answer in time, or stopped).
+fn ask_retake(job: &Mutex<Job>, xp: &crate::stitchx::XProc) -> Option<Vec<Value>> {
+    job.lock().unwrap().x_retake = None;
+    xp.send(&json!({"type": "retake?"}));
+    let t = Instant::now();
+    while t.elapsed().as_secs() < 3600 {
+        if job.lock().unwrap().stop {
+            return None;
+        }
+        if let Some(v) = job.lock().unwrap().x_retake.take() {
+            return Some(v);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    None
+}
+
+/// The frames that did not come right, taken again without leaving the snake: the same path back (the rows in
+/// reverse order, each run the way it was, so the pass back is a snake too), stopping only at the frames wanted.
+/// Pass 1 takes them again where they were; a place still wrong after it gets the overlap raised there (pass 2:
+/// frames half a step to each side and half a row above and below, which meet its neighbours over more of the
+/// sample). What stays wrong after that (bare substrate: nothing to match) is placed by the stage and said so.
+#[allow(clippy::too_many_arguments)]
+fn retake(link: &Link, job: &Mutex<Job>, rows: &[Vec<P2>], s: &Settings, dir: &Path, xp: &crate::stitchx::XProc, focus: &mut crate::focus::Focus, z_start: f64) -> Result<(), String> {
+    let grid = |id: u64| -> Option<(usize, usize)> {
+        let (j, i) = ((id / 100_000) as usize, (id % 100_000) as usize);
+        (id < 10_000_000 && j < rows.len() && i < rows[j].len()).then_some((j, i))
+    };
+    let row_dir = |j: usize| if rows[j].len() > 1 && rows[j][1][0] < rows[j][0][0] { -1.0 } else { 1.0 };
+    let col_step = rows.iter().find(|r| r.len() > 1).map(|r| (r[1][0] - r[0][0]).abs()).unwrap_or(0.0);
+    let row_step = if rows.len() > 1 { (rows[1][0][1] - rows[0][0][1]).abs() } else { 0.0 };
+    let mut tried: Vec<u64> = vec![];
+    for pass in 1..=2u64 {
+        let Some(want) = ask_retake(job, xp) else { return Ok(()) };
+        let ids: Vec<u64> = want.iter().filter_map(|w| w["id"].as_u64()).filter(|id| grid(*id).is_some()).filter(|id| pass == 1 || tried.contains(id)).collect();
+        if ids.is_empty() {
+            job.lock().unwrap().log.push(if pass == 1 { "every frame came right: nothing to take again".into() } else { "the frames taken again came right".into() });
+            return Ok(());
+        }
+        let why: Vec<String> = want.iter().filter(|w| w["id"].as_u64().is_some_and(|i| ids.contains(&i))).filter_map(|w| w["why"].as_str().map(|t| t.split(':').next().unwrap_or(t).to_string())).collect();
+        let mut kinds: Vec<(String, usize)> = vec![];
+        for w in why {
+            match kinds.iter_mut().find(|k| k.0 == w) {
+                Some(k) => k.1 += 1,
+                None => kinds.push((w, 1)),
+            }
+        }
+        // what to shoot: (y group key, x, y, original id); pass 2 around each place still wrong
+        let mut pts: Vec<(i64, P2, u64, (usize, usize))> = vec![];
+        for &id in &ids {
+            let (j, i) = grid(id).unwrap();
+            let p = rows[j][i];
+            let around: Vec<P2> = if pass == 1 { vec![p] } else { vec![[p[0] - col_step / 2.0, p[1]], [p[0] + col_step / 2.0, p[1]], [p[0], p[1] - row_step / 2.0], [p[0], p[1] + row_step / 2.0]] };
+            for q in around {
+                pts.push(((q[1] * 1000.0).round() as i64, q, id, (j, i)));
+            }
+        }
+        tried = ids.clone();
+        {
+            let mut jb = job.lock().unwrap();
+            let k = kinds.iter().map(|(w, n)| format!("{n} {w}")).collect::<Vec<_>>().join(", ");
+            let line = if pass == 1 {
+                format!("pass back along the snake: {} frame(s) taken again ({k})", ids.len())
+            } else {
+                format!("pass back with the overlap raised: {} place(s) still wrong ({k}), {} frames around them", ids.len(), pts.len())
+            };
+            jb.log.push(line);
+            jb.total += pts.len();
+        }
+        // the rows from the last back to the first, each run the way the scan ran it (by its row's direction);
+        // y is approached from above all the way down
+        let mut groups: std::collections::BTreeMap<std::cmp::Reverse<i64>, Vec<(P2, u64, (usize, usize))>> = Default::default();
+        for (k, q, id, ji) in pts {
+            groups.entry(std::cmp::Reverse(k)).or_default().push((q, id, ji));
+        }
+        let mut first = true;
+        let mut n = 0u64;
+        for (_, mut g) in groups {
+            let sgn = row_dir(g[0].2 .0);
+            g.sort_by(|a, b| (sgn * a.0[0]).partial_cmp(&(sgn * b.0[0])).unwrap());
+            link.call(json!({"cmd": "begin"}))?;
+            let r = (|| -> Result<(), String> {
+                let up = if first { s.back_um } else { 0.0 };
+                link.call(json!({"cmd": "goto", "x": g[0].0[0] - sgn * s.back_um, "y": g[0].0[1] + up}))?;
+                for (q, id, (j, i)) in &g {
+                    if job.lock().unwrap().stop {
+                        return Err("stopped".into());
+                    }
+                    while job.lock().unwrap().pause && !job.lock().unwrap().stop {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    n += 1;
+                    let nid = pass * 10_000_000 + n;
+                    shoot(link, job, s, dir, Some(xp), focus, z_start, *q, Take { row: *j, col: *i, sgn, ay: -1, id: nid, stem: format!("retake{pass}_{n:04}_r{j:03}_c{i:03}"), retake_of: Some(*id) })?;
+                }
+                Ok(())
+            })();
+            let _ = link.call(json!({"cmd": "end"}));
+            r?;
+            first = false;
+        }
+    }
+    // after pass 2: what MStitchX says now, in the log (its own summary line); nothing more is taken
+    let _ = ask_retake(job, xp);
+    Ok(())
+}
+
+/// Which frame of the plan a shot is: its row and column, the side each axis was approached from (x along the
+/// row's direction sgn, y: +1 from below, -1 from above), its id for MStitchX and its file; a retake names the
+/// frame it stands in for.
+struct Take {
+    row: usize,
+    col: usize,
+    sgn: f64,
+    ay: i32,
+    id: u64,
+    stem: String,
+    retake_of: Option<u64>,
+}
+
+/// One frame: focus, averaging, flat field and distortion out, saved, sent to MStitchX, its thumbnail.
+#[allow(clippy::too_many_arguments)]
+fn shoot(link: &Link, job: &Mutex<Job>, s: &Settings, dir: &Path, x: Option<&crate::stitchx::XProc>, focus: &mut crate::focus::Focus, z_start: f64, p: P2, t: Take) -> Result<(), String> {
+    let p = &p;
+    // in focus where it can be found; z from the surface measured so far
+    let z = focus.predict(p[0], p[1], z_start);
+    if !s.focus.marks.is_empty() {
+        // focus points set by hand: the search window goes with them
+        focus.center = Some(z);
+    }
+    let mut shot = focus.shot(link, p[0], p[1], z, &|| job.lock().unwrap().stop)?;
+    // focus at the edge of the whole range: the operator is asked (the scan waits), then this frame
+    // again from where they left z
+    if shot.blurred && s.focus.ask {
+        {
+            let mut jb = job.lock().unwrap();
+            jb.pause = true;
+            jb.ask = Some(format!("focus not found within the range at ({:.0}, {:.0}) um: focus by hand (. and , keys), then Play; or widen the range in Settings", p[0], p[1]));
+        }
+        while job.lock().unwrap().pause && !job.lock().unwrap().stop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if job.lock().unwrap().stop {
+            return Err("stopped".into());
+        }
+        let zh = link.stage_pos().map(|q| q[2]).unwrap_or(shot.z);
+        focus.center = Some(zh);
+        shot = focus.shot(link, p[0], p[1], zh, &|| job.lock().unwrap().stop)?;
+    }
+    // more frames at the same place, averaged: the noise down by the square root of their number
+    if s.average > 1 {
+        let mut acc: Vec<u32> = shot.sensor.v.iter().map(|&v| v as u32).collect();
+        let mut k = 1u32;
+        for _ in 1..s.average {
+            let Ok(f2) = link.snap(json!({"x": p[0], "y": p[1], "z": shot.z, "settle_ms": 0.0})) else { break };
+            let Ok(s2) = pixels::unpack(&f2.meta, &f2.data) else { break };
+            if s2.v.len() != acc.len() {
+                break;
+            }
+            for (a, &v) in acc.iter_mut().zip(&s2.v) {
+                *a += v as u32;
+            }
+            k += 1;
+        }
+        if k > 1 {
+            for (o, a) in shot.sensor.v.iter_mut().zip(&acc) {
+                *o = ((*a + k / 2) / k) as u16;
+            }
+        }
+    }
+    let f = shot.frame.clone();
+    if shot.probes > 0 {
+        job.lock().unwrap().log.push(format!("focus at ({:.0}, {:.0}): z {:.1} um after {} frames, sharpness {:.2}", p[0], p[1], shot.z, shot.probes, shot.sharpness));
+    }
+    // the lens's distortion out before stitching: MStitch gets frames with straight lines
+    // the flat field first (it belongs to the sensor), then the distortion
+    let mut raw = shot.sensor;
+    let flat = s.optics.flat.as_ref().is_some_and(|fl| fl.apply(&mut raw, s.optics.flat_strength as f32));
+    // the scale at this frame's focus brought back to the scan's start (a lens not telecentric)
+    let mag = 1.0 + s.optics.scale_per_um * (shot.z - z_start);
+    let sensor = raw.undistorted_scaled(&s.optics, mag);
+    let mut meta = f.meta.clone();
+    if flat {
+        meta["flat_corrected"] = json!(true);
+    }
+    meta["row"] = json!(t.row);
+    meta["col"] = json!(t.col);
+    meta["dir"] = json!(t.sgn as i32);
+    // the side each axis was last approached from: x along the row's direction, y always from below
+    // (the first row from back_um below, each next row a step up): MStitchX measures the backlash of
+    // each axis from the frames approached from the minus side
+    meta["approach"] = json!([t.sgn as i32, t.ay]);
+    meta["plan_um"] = json!(p);
+    meta["sharpness"] = json!(shot.sharpness);
+    if mag != 1.0 {
+        meta["scale_corrected"] = json!(mag);
+    }
+    if s.optics.distorted() {
+        meta["undistorted_k"] = json!(s.optics.k);
+        meta["undistorted_zoom"] = json!(s.optics.zoom());
+    }
+    // a retake keeps who it is in its own file (a later restitch feeds it as on the scan)
+    if let Some(o) = t.retake_of {
+        meta["retake_of"] = json!(o);
+        meta["x_id"] = json!(t.id);
+    }
+    let stem = dir.join(&t.stem);
+    sensor.save(&meta, &stem).map_err(|e| e.to_string())?;
+    if let Some(p) = x {
+        let mut m = meta.clone();
+        m["id"] = json!(t.id);
+            if let Some(o) = t.retake_of {
+                m["retake_of"] = json!(o);
+            }
+        m["fmt"] = json!(sensor.fmt);
+        p.send(&json!({"type": "frame", "path": crate::stitchx::frame_path(&stem), "meta": m}));
+    }
+    let mut thumb = sensor.rgb(4);
+    thumb.balance(s.wb);
+    let thumb = Arc::new(thumb);
+    let xyz = f.xyz();
+    let mut jb = job.lock().unwrap();
+    jb.done += 1;
+    jb.thumbs.push(([xyz[0], xyz[1]], thumb, 8.0));
     Ok(())
 }
 
