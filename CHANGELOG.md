@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.4
+- Frames are stitched by the neural network (MStitchX); different stitched maps are put together by phase correlation over their overlaps, as before (a MStitchX map is no longer held where its own crosses say).
+- Crosses are semi-automatic: nothing happens until the operator signs 2 crosses. From them the lattice (square, the drawing's pitch) is fixed, and the system looks for the other crosses itself. Found crosses can move the lattice but not stretch, shear or turn it; a lattice that drifted from the signed one (an old project too) goes back to the signed one. MStitchX 0.3.4 uses crosses only on that lattice.
+- MStitchX progress shows numbers only: "230/1000  12:40", then the time spent.
+
 ## 0.12.3
 - MStitchX 0.3.3 at the start. 0.3.2 failed every frame on the graphics card ("TypeError: can't convert cuda:0 device type tensor to numpy"): it matched nothing, and each map then fell back to MStitch after the wait. Fixed.
 - MStitchX's progress: "MStitchX <selection>: 230/1000 frames, 12:40 left" (from its own pace), then solving, drawing the map, the pictures of the worst pairs.

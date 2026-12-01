@@ -895,6 +895,11 @@ impl App {
         if touched {
             let _ = self.proj.sample_mut().refit();
         }
+        // the lattice as the operator's signed crosses give it (square at the drawing's pitch): the start of every
+        // round, so a lattice moved by found crosses cannot carry itself further off
+        if touched || smp_signed_lattice_differs(self.proj.sample()) {
+            let _ = self.proj.sample_mut().refit();
+        }
         // 2. every map's starting place (its reference): a map with signed crosses of its own as they say (one
         //    cross: a shift; two or more: a shift and a turn), a map moved by hand where it was put, the others
         //    as stitched. From there on only shifts are looked for.
@@ -946,7 +951,9 @@ impl App {
                 for (k, v) in self.cross_cache.iter().filter(|(k, _)| k.starts_with(&pfx)) {
                     let Some(q) = v.1 else { continue };
                     let ij: Vec<i32> = k[pfx.len()..].split(',').filter_map(|t| t.parse().ok()).collect();
-                    if ij.len() == 2 && !anchors.iter().any(|a| a.1 == [ij[0], ij[1]]) {
+                    // looked for where the lattice puts this node now (an old search for a lattice since moved: not)
+                    let here = ij.len() == 2 && lattice.as_ref().is_some_and(|l| geom::len(geom::sub(v.0, l.at(ij[0] as f64, ij[1] as f64))) < 1.0);
+                    if here && !anchors.iter().any(|a| a.1 == [ij[0], ij[1]]) {
                         anchors.push((pre.apply(q), [ij[0], ij[1]], false));
                     }
                 }
@@ -1131,7 +1138,9 @@ impl App {
             Some((p.0, p.1, t, c * c * (side / 100.0).min(4.0) / 0.0025))
         }).collect();
         let (w_signed, w_found, w_live, w_prior) = (1.0 / 0.1f64.powi(2), 1.0 / 0.2f64.powi(2), 1.0 / 0.3f64.powi(2), 1.0 / 5.0f64.powi(2));
-        let (w_o, w_ab) = (1.0 / 2.0f64.powi(2), 1.0 / 0.5f64.powi(2));
+        // the lattice's steps: with the drawing (square, its pitch) held as the operator's signed crosses give them
+        // (the found crosses only move it, they cannot shear or stretch it); without one, a weak pull
+        let (w_o, w_ab) = (1.0 / 2.0f64.powi(2), if smp.design.is_some() { 1.0 / 1e-4f64.powi(2) } else { 1.0 / 0.5f64.powi(2) });
         // the crosses: (map, r, i, j, signed); found ones may be left out
         let mut crosses: Vec<(usize, P2, [i32; 2], bool)> = nodes.iter().enumerate().flat_map(|(k, nd)| nd.anchors.iter().map(move |a| (k, a.0, a.1, a.2))).collect();
         let fit_lattice = lattice.is_some() && !crosses.is_empty();
@@ -1289,8 +1298,19 @@ impl App {
             self.lattice_check = Some((t, wr < 0.5));
             self.cross_trusted = crosses.iter().zip(&cres).filter(|(c, e)| c.3 || **e < 0.5).map(|(c, _)| c.2).collect();
             let mut nl = geom::Lattice { origin: lat.0, a: lat.1, b: lat.2, rms_um: rms(cres) };
-            if !nl.a[0].is_finite() {
+            // a lattice that has drifted from the signed one (steps changed by more than 1 %, or turned or sheared by
+            // more than 1 deg) is a wrong numbering feeding on itself: the signed one is kept
+            let ang = |v: P2| v[1].atan2(v[0]);
+            let dang = |x: f64| ((x + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) - std::f64::consts::PI).abs().to_degrees();
+            let ok = nl.a[0].is_finite()
+                && (geom::len(nl.a) / geom::len(l0.a) - 1.0).abs() < 0.01
+                && (geom::len(nl.b) / geom::len(l0.b) - 1.0).abs() < 0.01
+                && dang(ang(nl.a) - ang(l0.a)) < 1.0
+                && dang(ang(nl.b) - ang(l0.b)) < 1.0;
+            if !ok {
                 nl = l0.clone();
+                self.cross_trusted.clear();
+                line += "; the found crosses pulled the lattice off the signed one: kept as signed";
             }
             self.proj.sample_mut().lattice = Some(nl);
         }
@@ -1969,6 +1989,11 @@ impl App {
     pub fn drawn_fix(&self, map: &str, raw: geom::Affine, l: &geom::Lattice) -> Option<geom::Affine> {
         let (dpx, q) = self.map_drawing.get(map)?;
         if q["bundle_numbering"].as_str() != Some("lattice") {
+            return None;
+        }
+        // a map stitched by MStitchX is put among the others by phase correlation over the overlaps (as before),
+        // not held where its own crosses say
+        if self.proj.path(map).join("mstitchx_poses.json").exists() {
             return None;
         }
         let d = self.proj.sample().design.as_ref()?;
@@ -3110,4 +3135,15 @@ impl eframe::App for App {
         storage.set_string("keys", self.keys.save());
         storage.set_string("arrow_frac", self.arrow_frac.to_string());
     }
+}
+
+/// The stored lattice is not the one the signed crosses give (moved by an earlier joint fit, or an old project).
+fn smp_signed_lattice_differs(smp: &project::Sample) -> bool {
+    let Some(l) = smp.lattice.as_ref() else { return false };
+    let mut t = smp.clone();
+    if t.refit().is_err() {
+        return false;
+    }
+    let Some(f) = t.lattice.as_ref() else { return true };
+    geom::len(geom::sub(f.origin, l.origin)) > 1e-6 || geom::len(geom::sub(f.a, l.a)) > 1e-9 || geom::len(geom::sub(f.b, l.b)) > 1e-9
 }

@@ -1203,17 +1203,16 @@ pub fn status(app: &mut App, ui: &mut egui::Ui) {
                         let n = x["frames"].as_u64().unwrap_or(0) as usize;
                         let total = j.total.max(n).max(1);
                         ui.label(format!("MStitchX {}", name(j.selection)));
+                        // numbers only: frames stitched of all and the time left; after the frames, the time spent
                         let text = match stage {
                             "frames" => {
                                 // the time left from its own pace so far (it holds the first frames back for the flat field)
                                 let left = if n > 5 { (total - n) as f64 * t / n as f64 } else { f64::NAN };
-                                let left = if left.is_finite() { format!(", {} left", mmss(left)) } else { String::new() };
-                                format!("{n}/{total} frames{left}")
+                                let left = if left.is_finite() { format!("  {}", mmss(left)) } else { String::new() };
+                                format!("{n}/{total}{left}")
                             }
-                            "solving" => format!("{total} frames: solving, {}", mmss(t)),
-                            "map" => format!("drawing the map, {}", mmss(t)),
-                            "explain" => format!("pictures of the worst pairs, {}", mmss(t)),
-                            s => format!("{s}, {}", mmss(t)),
+                            "waiting" => format!("0/{total}"),
+                            _ => format!("{total}/{total}  {}", mmss(t)),
                         };
                         let f = match stage { "frames" => 0.9 * n as f32 / total as f32, "solving" => 0.9, "map" => 0.93, "explain" => 0.97, _ => 0.0 };
                         blocks(ui, f, 180.0, &text);

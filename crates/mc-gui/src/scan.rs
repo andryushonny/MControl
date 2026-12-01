@@ -448,9 +448,9 @@ fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path,
     let xc = s.x.as_ref().ok_or("no MStitchX")?;
     // one MStitchX stitch on the graphics card at a time: several at once share its 4 GB and its time, each
     // slower than waiting its turn
-    job.lock().unwrap().x_status = Some(json!({"stage": "waiting for the graphics card"}));
+    job.lock().unwrap().x_status = Some(json!({"stage": "waiting"}));
     let _card = crate::stitchx::CARD.lock().unwrap_or_else(|e| e.into_inner());
-    job.lock().unwrap().x_status = Some(json!({"stage": "starting"}));
+    job.lock().unwrap().x_status = Some(json!({"stage": "frames", "frames": 0}));
     job.lock().unwrap().stitch_at = Some(Instant::now());
     let p = crate::stitchx::XProc::spawn(&xc.cmd, job.clone(), link.clone())?;
     p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": x_session(s), "matcher": xc.matcher}));
