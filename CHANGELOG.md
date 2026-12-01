@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.12.2
+- MStitchX 0.3.2 at the start: the graphics card now also prepares every frame (Bayer to grey, flat field, exposure check, objects and cross candidates, defocus against the neighbours) and draws the map's tiles; the processor only reads the files, labels the object masks, refines the few cross candidates on small crops and keeps the books. The same results, from the same formulas.
+
 ## 0.12.1
 - MStitchX 0.3.1 at the start: a cross counts only once two frames saw it at the same place (specks and crystal corners taken for crosses no longer bend the lattice), and a lattice the crosses do not fit is left out of the map and said so in the log.
 
