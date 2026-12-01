@@ -872,9 +872,6 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                     }
                 });
                 ui.end_row();
-                ui.label("Snake step, motor steps");
-                changed |= ui.add(egui::Slider::new(&mut app.proj.scan.x_col_steps, 1..=10)).on_hover_text("between frames along a row (one step: 5.6 um, at 100x ~90 % overlap); rows apart by the Overlap").changed();
-                ui.end_row();
                 ui.label("MStitchX command");
                 changed |= ui.text_edit_singleline(&mut app.proj.scan.mstitchx).on_hover_text("run as: <command> serve").changed();
                 ui.end_row();
@@ -1449,6 +1446,7 @@ fn camera(app: &mut App, ui: &mut egui::Ui) {
                     }
                     // remembered for this objective: put on again later, it comes back by itself
                     app.proj.optics_mut().camera = Some([e, g.round()]);
+                    app.cam_sent = Some([e, g.round()]);
                     app.auto_exposure = false;
                     app.cam_edit = None;
                     app.changed();

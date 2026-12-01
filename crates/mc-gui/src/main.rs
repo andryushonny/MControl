@@ -265,6 +265,8 @@ pub struct App {
     pub auto_exposure: bool,
     /// the objective's remembered exposure was given to the camera on this connection
     pub cam_applied: bool,
+    /// the exposure and gain last sent to the camera
+    pub cam_sent: Option<[f64; 2]>,
     /// watches the live picture for an objective turned on the microscope but not here
     pub watch: watch::Watch,
     /// the notice about it: (text, the objective to switch to, when)
@@ -455,6 +457,7 @@ impl App {
             cam_edit: None,
             auto_exposure: false,
             cam_applied: false,
+            cam_sent: None,
             watch: watch::Watch::new(),
             objective_hint: None,
             label_edits: HashMap::new(),
@@ -561,8 +564,14 @@ impl App {
     }
 
     /// Give the camera the exposure and gain last used with the objective on the microscope.
+    /// Only when it differs from what was last sent: the server keeps the camera's settings over a dropped
+    /// connection (and puts them back itself), so a reconnect sends nothing again.
     pub fn apply_camera(&mut self) {
         if let Some([e, g]) = self.proj.optics().camera {
+            if self.cam_sent == Some([e, g]) {
+                return;
+            }
+            self.cam_sent = Some([e, g]);
             self.link.send(serde_json::json!({"cmd": "exposure", "ms": e}));
             self.link.send(serde_json::json!({"cmd": "gain", "value": g.round() as i64}));
             self.auto_exposure = false;

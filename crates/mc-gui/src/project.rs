@@ -430,7 +430,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 2, x_col_steps: 1 }
+        ScanSettings { overlap_quick: 0.5, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 3, x_col_steps: 1 }
     }
 }
 
@@ -560,6 +560,12 @@ impl Project {
         if p.scan.x_v < 2 {
             p.scan.stitcher = "mstitchx".into();
             p.scan.x_v = 2;
+        }
+        // 0.13.2: half the frame overlapping, both axes, every mode (the snake's frames were one motor step apart)
+        if p.scan.x_v < 3 {
+            p.scan.overlap_quick = 0.5;
+            p.scan.overlap_quality = 0.5;
+            p.scan.x_v = 3;
         }
         // 0.13.1: the regions MStitchX asked for again were made into "<name> reshoot" selections; the scan now
         // takes such frames again itself. Those never scanned go (with their place in the queue); scanned ones stay

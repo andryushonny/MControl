@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.2
+- The snake's step is back to normal: frames along a row at the same overlap as the rows (the frame's width times 1 - overlap, in whole motor steps), not one motor step apart. The overlap is 50 % on both axes, every mode (projects set to it); the "Snake step" setting is gone.
+- No more exposure spam: the camera's exposure is sent only when it changes (not again on every reconnect; the server keeps it), and MStitchX asks for another exposure only after 10 frames in a row wrong the same way, at most twice a scan, never back and forth (MStitchX 0.3.7).
+
 ## 0.13.1
 - No more "<selection> reshoot" selections: selections are made only by the operator. Those made before and never scanned are removed (with their place in the queue); scanned ones stay.
 - Frames that did not come right are taken again by the scan itself, without leaving the snake: after the last row MStitchX says which frames it wants (placed by the stage alone, soft), and the stage goes the same path back (rows in reverse order, each run the way it was) stopping only at those. A place still wrong after that gets the overlap raised there: frames half a step to each side and half a row above and below, on the same way back. What stays wrong (bare substrate) is placed by the stage and said so. Restitching an old scan takes nothing again. MStitchX 0.3.6.

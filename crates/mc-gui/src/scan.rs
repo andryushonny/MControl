@@ -189,11 +189,12 @@ pub struct XCfg {
 }
 
 /// The snake for MStitchX: rows along X as `plan` puts them (the overlap across rows), frames along each row
-/// every `col_steps` motor steps, every other row run X- (its frames in reverse order).
-pub fn plan_snake(rect: &Rect, optics: &Optics, overlap: f64, step_um: f64, col_steps: usize) -> Vec<Vec<P2>> {
+/// at the same overlap (the frame's width times 1 - overlap, in whole motor steps), every other row run X-
+/// (its frames in reverse order).
+pub fn plan_snake(rect: &Rect, optics: &Optics, overlap: f64, step_um: f64, _col_steps: usize) -> Vec<Vec<P2>> {
     let f = optics.inner_field_um();
     let base = plan(rect, optics, overlap, step_um);
-    let pitch = step_um * col_steps.max(1) as f64;
+    let pitch = step_um * (f[0] * (1.0 - overlap) / step_um).round().max(1.0);
     let (a, b) = (rect.x0 + f[0] / 2.0, (rect.x1 - f[0] / 2.0).max(rect.x0 + f[0] / 2.0));
     let n = ((b - a) / pitch).ceil() as usize + 1;
     let xs: Vec<f64> = (0..n).map(|k| snap_step(a + k as f64 * pitch, step_um)).collect();
