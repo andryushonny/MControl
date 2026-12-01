@@ -1138,9 +1138,9 @@ impl App {
             Some((p.0, p.1, t, c * c * (side / 100.0).min(4.0) / 0.0025))
         }).collect();
         let (w_signed, w_found, w_live, w_prior) = (1.0 / 0.1f64.powi(2), 1.0 / 0.2f64.powi(2), 1.0 / 0.3f64.powi(2), 1.0 / 5.0f64.powi(2));
-        // the lattice's steps: with the drawing (square, its pitch) held as the operator's signed crosses give them
-        // (the found crosses only move it, they cannot shear or stretch it); without one, a weak pull
-        let (w_o, w_ab) = (1.0 / 2.0f64.powi(2), if smp.design.is_some() { 1.0 / 1e-4f64.powi(2) } else { 1.0 / 0.5f64.powi(2) });
+        // the lattice's steps held as the operator's signed crosses give them (rectangular; square at the drawing's
+        // pitch): the found crosses only move it, they cannot shear, stretch or turn it into a rhomb
+        let (w_o, w_ab) = (1.0 / 2.0f64.powi(2), 1.0 / 1e-4f64.powi(2));
         // the crosses: (map, r, i, j, signed); found ones may be left out
         let mut crosses: Vec<(usize, P2, [i32; 2], bool)> = nodes.iter().enumerate().flat_map(|(k, nd)| nd.anchors.iter().map(move |a| (k, a.0, a.1, a.2))).collect();
         let fit_lattice = lattice.is_some() && !crosses.is_empty();

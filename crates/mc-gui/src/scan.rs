@@ -446,10 +446,9 @@ pub fn x_session(s: &Settings) -> Value {
 /// Frames scanned before, stitched by MStitchX: fed in the order they were taken, as if live.
 fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path, job: &Arc<Mutex<Job>>) -> Result<(), String> {
     let xc = s.x.as_ref().ok_or("no MStitchX")?;
-    // one MStitchX stitch on the graphics card at a time: several at once share its 4 GB and its time, each
-    // slower than waiting its turn
+    // two at a time: one on the card while the other is on the processor (more would only share the card's 4 GB)
     job.lock().unwrap().x_status = Some(json!({"stage": "waiting"}));
-    let _card = crate::stitchx::CARD.lock().unwrap_or_else(|e| e.into_inner());
+    let _card = crate::stitchx::CARD.take();
     job.lock().unwrap().x_status = Some(json!({"stage": "frames", "frames": 0}));
     job.lock().unwrap().stitch_at = Some(Instant::now());
     let p = crate::stitchx::XProc::spawn(&xc.cmd, job.clone(), link.clone())?;

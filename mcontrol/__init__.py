@@ -13,4 +13,4 @@ from .events import describe
 from .microscope import Assistant, Microscope, Viewer
 
 __all__ = ["Microscope", "Viewer", "Assistant", "Frame", "McError", "describe"]
-__version__ = "0.12.4"
+__version__ = "0.13.0"

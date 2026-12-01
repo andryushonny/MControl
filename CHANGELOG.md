@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0
+- Stitching on the fly: MStitchX is the stitcher by default (projects switched to it). During the snake every new frame is matched to its neighbours at once and the frames are solved in small portions as they come (every 5 frames, further apart on big maps), so after the scan only a short pass and the map are left. MStitchX 0.3.5.
+- The graphics card and the processor kept busy together: two stitches run at once (one matches on the card while the other reads, prepares and keeps its books on the processor), each with its part of the card's memory; a third waits. Short of memory on the card, a stitch keeps fewer frames on it and goes on.
+- The lattice is strictly rectangular (right angles, never rhombs): square at the drawing's pitch with a drawing, its own two pitches without one; the found crosses move it, never shear it.
+- Semi-automatic crosses: sign 2 crosses on one selection; the selections overlapping it are placed by phase correlation and their crosses found by themselves. A selection that overlaps none needs 1 cross of its own.
+- Bottom bar: only the last 2 progress bars, numbers only (what it is: on hover; "+N" opens the rest), and "Q n" for the queue. The Queue window shows the running jobs with their bars and details above the waiting ones. The log shows a live line per running job (frames, s/frame, pairs, islands, frames behind, flags, matcher and device) and more of each job's log.
+
 ## 0.12.4
 - Frames are stitched by the neural network (MStitchX); different stitched maps are put together by phase correlation over their overlaps, as before (a MStitchX map is no longer held where its own crosses say).
 - Crosses are semi-automatic: nothing happens until the operator signs 2 crosses. From them the lattice (square, the drawing's pitch) is fixed, and the system looks for the other crosses itself. Found crosses can move the lattice but not stretch, shear or turn it; a lattice that drifted from the signed one (an old project too) goes back to the signed one. MStitchX 0.3.4 uses crosses only on that lattice.

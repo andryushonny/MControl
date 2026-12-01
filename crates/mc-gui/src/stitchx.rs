@@ -12,8 +12,33 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The graphics card: one MStitchX stitch of frames scanned before at a time.
-pub static CARD: Mutex<()> = Mutex::new(());
+/// The graphics card and the processor kept busy together: two MStitchX stitches of frames scanned before at
+/// once (while one prepares, reads and keeps its books on the processor, the other matches on the card), each
+/// with its part of the card's memory. A third waits for a place.
+pub struct Slots {
+    used: Mutex<usize>,
+    cv: std::sync::Condvar,
+}
+pub static CARD: Slots = Slots { used: Mutex::new(0), cv: std::sync::Condvar::new() };
+pub const CARD_SLOTS: usize = 2;
+pub struct Slot;
+impl Slots {
+    pub fn take(&'static self) -> Slot {
+        let mut u = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        while *u >= CARD_SLOTS {
+            u = self.cv.wait(u).unwrap_or_else(|e| e.into_inner());
+        }
+        *u += 1;
+        Slot
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut u = CARD.used.lock().unwrap_or_else(|e| e.into_inner());
+        *u = u.saturating_sub(1);
+        CARD.cv.notify_one();
+    }
+}
 
 pub struct XProc {
     child: Mutex<Child>,
@@ -46,6 +71,8 @@ impl XProc {
             return Err("MStitchX: no command set".into());
         }
         let mut c = Command::new(&parts[0]);
+        // the card's memory in parts: the scan's live stitch and up to two others at once
+        c.env("MSTITCHX_VRAM_SHARE", "0.25");
         c.args(&parts[1..]).arg("serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {

@@ -442,6 +442,65 @@ impl Lattice {
     }
 }
 
+impl Lattice {
+    /// A rectangular lattice (b at a right angle to a, each its own pitch) through the crosses: never a rhomb.
+    /// 2 crosses: square (as `fit_hand`); 3 or more off one line: the square fit's turn, then in turn the two
+    /// pitches and the origin (linear) and the turn (the best rotation of the ideal grid onto the crosses).
+    pub fn fit_rect_hand(marks: &[(P2, [i32; 2])], hand: Option<f64>) -> Result<Lattice, String> {
+        let sq = Lattice::fit_square_hand(marks, hand, false)?;
+        if marks.len() < 3 {
+            return Ok(sq);
+        }
+        let s = sq.hand();
+        let mut th = sq.a[1].atan2(sq.a[0]);
+        let (mut pa, mut pb) = (len(sq.a), len(sq.b));
+        let mut o = sq.origin;
+        let n = marks.len() as f64;
+        for _ in 0..8 {
+            // the turn fixed: p = o + i pa u + j pb s R90 u, linear in (o_x, o_y, pa, pb)
+            let u = [th.cos(), th.sin()];
+            let w = [-s * u[1], s * u[0]];
+            let mut m = [[0.0f64; 5]; 4];
+            for (p, k) in marks {
+                let (i, j) = (k[0] as f64, k[1] as f64);
+                for (row, rhs) in [([1.0, 0.0, i * u[0], j * w[0]], p[0]), ([0.0, 1.0, i * u[1], j * w[1]], p[1])] {
+                    for r in 0..4 {
+                        for c in 0..4 {
+                            m[r][c] += row[r] * row[c];
+                        }
+                        m[r][4] += row[r] * rhs;
+                    }
+                }
+            }
+            let Some(x) = solve_n(m) else { return Ok(sq) };
+            (o, pa, pb) = ([x[0], x[1]], x[2], x[3]);
+            if pa <= 0.0 || pb <= 0.0 {
+                return Ok(sq);
+            }
+            // the pitches fixed: the turn of the ideal grid (i pa, j pb s) onto the crosses, about their centre
+            let q: Vec<(P2, P2)> = marks.iter().map(|(p, k)| ([k[0] as f64 * pa, s * k[1] as f64 * pb], *p)).collect();
+            let cq = q.iter().fold([0.0, 0.0], |a, (g, _)| add(a, *g));
+            let cp = q.iter().fold([0.0, 0.0], |a, (_, p)| add(a, *p));
+            let (cq, cp) = ([cq[0] / n, cq[1] / n], [cp[0] / n, cp[1] / n]);
+            let (mut sc, mut ss) = (0.0, 0.0);
+            for (g, p) in &q {
+                let (g, p) = (sub(*g, cq), sub(*p, cp));
+                // a grid node is o + R(th) (i pa, s j pb): g is that vector, so a plain rotation fits it
+                sc += g[0] * p[0] + g[1] * p[1];
+                ss += g[0] * p[1] - g[1] * p[0];
+            }
+            th = ss.atan2(sc);
+        }
+        let u = [th.cos(), th.sin()];
+        let a = mul(u, pa);
+        let b = mul([-s * u[1], s * u[0]], pb);
+        let l = Lattice { origin: o, a, b, rms_um: 0.0 };
+        let rms = (marks.iter().map(|(p, k)| len(sub(*p, l.at(k[0] as f64, k[1] as f64))).powi(2)).sum::<f64>() / n).sqrt();
+        // only if it fits at least as well as the square one
+        Ok(if rms <= sq.rms_um + 1e-9 { Lattice { rms_um: rms, ..l } } else { sq })
+    }
+}
+
 /// Gaussian elimination on an augmented 4 x 5 system.
 fn solve_n(mut a: [[f64; 5]; 4]) -> Option<[f64; 4]> {
     for col in 0..4 {
@@ -511,4 +570,26 @@ mod tests {
 
 fn one() -> f64 {
     1.0
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+    #[test]
+    fn fit_rect_is_rectangular_and_true() {
+        let (th, pa, pb, o) = (0.3f64, 50.0, 40.0, [12.0, -7.0]);
+        let u = [th.cos(), th.sin()];
+        let a = mul(u, pa);
+        let b = mul([-u[1], u[0]], pb);
+        let mut marks = vec![];
+        for (i, j) in [(1, 1), (5, 2), (2, 7), (9, 9), (4, 4)] {
+            let p = add(o, add(mul(a, i as f64), mul(b, j as f64)));
+            marks.push((add(p, [0.05 * (i as f64).sin(), 0.05 * (j as f64).cos()]), [i, j]));
+        }
+        let l = Lattice::fit_rect_hand(&marks, Some(1.0)).unwrap();
+        let dot = l.a[0] * l.b[0] + l.a[1] * l.b[1];
+        assert!(dot.abs() < 1e-9, "not rectangular: {dot}");
+        assert!((len(l.a) - pa).abs() < 0.05 && (len(l.b) - pb).abs() < 0.05, "{:?}", l);
+        assert!(l.rms_um < 0.1, "{}", l.rms_um);
+    }
 }

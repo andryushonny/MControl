@@ -242,7 +242,8 @@ impl Sample {
         if self.design.is_some() {
             Lattice::fit_square_hand(marks, self.hand, false)
         } else {
-            Lattice::fit_hand(marks, self.hand.unwrap_or(1.0))
+            // strictly rectangular: right angles, never a rhomb
+            Lattice::fit_rect_hand(marks, Some(self.hand.unwrap_or(1.0)))
         }
     }
 
@@ -414,7 +415,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 1, x_col_steps: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 2, x_col_steps: 1 }
     }
 }
 
@@ -540,6 +541,11 @@ impl Project {
             }
             p.scan.x_v = 1;
         }
+        // 0.13: frames stitched live by MStitchX during the scan (each new frame to its neighbours at once)
+        if p.scan.x_v < 2 {
+            p.scan.stitcher = "mstitchx".into();
+            p.scan.x_v = 2;
+        }
         // the objectives' flat fields (a missing or broken file: none)
         for o in p.objectives.iter_mut() {
             if let Some(f) = &o.flat_file {
@@ -642,7 +648,7 @@ impl Design {
 }
 
 fn mstitch_name() -> String {
-    "mstitch".into()
+    "mstitchx".into()
 }
 
 fn mstitchx_cmd() -> String {

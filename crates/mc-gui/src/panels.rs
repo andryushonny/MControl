@@ -192,12 +192,82 @@ pub fn bottom(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(RichText::new(l).monospace().size(11.5));
             }
             for j in &app.jobs {
-                for l in j.lock().unwrap().log.iter().rev().take(3).rev() {
+                for l in j.lock().unwrap().log.iter().rev().take(12).rev() {
                     ui.label(RichText::new(l).monospace().size(11.5).weak());
                 }
             }
+            drop(s);
+            // what each running job is doing right now
+            for r in job_rows(app) {
+                ui.label(RichText::new(format!("> {}: {}  {}", r.label, r.numbers, r.detail)).monospace().size(11.5).color(Color32::from_rgb(150, 200, 255)));
+            }
         });
     });
+}
+
+/// One running job as the bars show it: what (label), how far (frac, numbers) and the details (the log's line).
+pub struct JobRow {
+    pub label: String,
+    pub frac: f32,
+    pub numbers: String,
+    pub detail: String,
+    pub paused: bool,
+}
+
+/// Every running job (scans, stitches), oldest first.
+pub fn job_rows(app: &App) -> Vec<JobRow> {
+    let sels = &app.proj.sample().selections;
+    let name = |id: u32| sels.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_else(|| "?".into());
+    let mut out = vec![];
+    for j in &app.jobs {
+        let j = j.lock().unwrap();
+        let t = j.stitch_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+        match &j.phase {
+            crate::scan::Phase::Scanning => {
+                let left = (j.total - j.done) as f64 * app.sec_per_frame;
+                // the live stitch beside the scan (MStitchX)
+                let live = j.x_status.as_ref().map(|x| format!("; stitched {} (pairs {}, {} behind)", x["frames"].as_u64().unwrap_or(0), x["pairs_ok"].as_u64().unwrap_or(0), x["behind"].as_u64().unwrap_or(0))).unwrap_or_default();
+                out.push(JobRow {
+                    label: format!("{} scan {}", j.mode.name(), name(j.selection)),
+                    frac: j.done as f32 / j.total.max(1) as f32,
+                    numbers: format!("{}/{}  {}", j.done, j.total, mmss(left)),
+                    detail: format!("{:.2} s/frame{live}", app.sec_per_frame),
+                    paused: j.pause,
+                });
+            }
+            crate::scan::Phase::Stitching => {
+                let label = format!("stitch {}", name(j.selection));
+                if let Some(x) = j.x_status.as_ref() {
+                    let stage = x["stage"].as_str().unwrap_or("frames");
+                    let n = x["frames"].as_u64().unwrap_or(0) as usize;
+                    let total = j.total.max(n).max(1);
+                    let (frac, numbers, detail) = match stage {
+                        "waiting" => (0.0, format!("0/{total}"), "waits for a place on the graphics card (two stitches at once)".to_string()),
+                        "frames" => {
+                            let left = if n > 5 { (total - n) as f64 * t / n as f64 } else { f64::NAN };
+                            let left = if left.is_finite() { format!("  {}", mmss(left)) } else { String::new() };
+                            let d = format!(
+                                "frames: {:.2} s each, pairs {}, islands {}, behind {}, flagged {}, {}@{}",
+                                x["s_per_frame"].as_f64().unwrap_or(f64::NAN), x["pairs_ok"].as_u64().unwrap_or(0), x["islands"].as_u64().map(|v| v.to_string()).unwrap_or("-".into()),
+                                x["behind"].as_u64().unwrap_or(0), x["flags"].as_u64().unwrap_or(0), x["matcher"].as_str().unwrap_or("?"), x["device"].as_str().unwrap_or("?"),
+                            );
+                            (0.9 * n as f32 / total as f32, format!("{n}/{total}{left}"), d)
+                        }
+                        "solving" => (0.9, format!("{total}/{total}  {}", mmss(t)), "solving all frames together".to_string()),
+                        "map" => (0.93, format!("{total}/{total}  {}", mmss(t)), "drawing the map".to_string()),
+                        "explain" => (0.97, format!("{total}/{total}  {}", mmss(t)), "pictures of the worst pairs".to_string()),
+                        s => (0.0, format!("{total}  {}", mmss(t)), s.to_string()),
+                    };
+                    out.push(JobRow { label, frac, numbers, detail, paused: false });
+                } else {
+                    let expect = (j.done.max(1) as f64 * app.stitch_per_frame).max(1.0);
+                    out.push(JobRow { label, frac: (t / expect).min(0.95) as f32, numbers: mmss(t), detail: "MStitch (after the scan)".into(), paused: false });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A tag as a small coloured chip: filled when the selection carries it.
@@ -1184,48 +1254,18 @@ pub fn status(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
             }
-            let sels = app.proj.sample().selections.clone();
-            let name = |id: u32| sels.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_else(|| "?".into());
-            for j in &app.jobs {
-                let j = j.lock().unwrap();
-                match &j.phase {
-                    crate::scan::Phase::Scanning => {
-                        let f = j.done as f32 / j.total.max(1) as f32;
-                        let left = (j.total - j.done) as f64 * app.sec_per_frame;
-                        ui.label(format!("{} scan, {}", j.mode.name(), name(j.selection)));
-                        blocks(ui, f, 180.0, &format!("{}/{} frames, {} left", j.done, j.total, mmss(left)));
-                    }
-                    crate::scan::Phase::Stitching if j.x_status.is_some() => {
-                        // MStitchX tells how far it is: frames stitched of all, then solving, the map, the pictures
-                        let x = j.x_status.as_ref().unwrap();
-                        let t = j.stitch_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-                        let stage = x["stage"].as_str().unwrap_or("frames");
-                        let n = x["frames"].as_u64().unwrap_or(0) as usize;
-                        let total = j.total.max(n).max(1);
-                        ui.label(format!("MStitchX {}", name(j.selection)));
-                        // numbers only: frames stitched of all and the time left; after the frames, the time spent
-                        let text = match stage {
-                            "frames" => {
-                                // the time left from its own pace so far (it holds the first frames back for the flat field)
-                                let left = if n > 5 { (total - n) as f64 * t / n as f64 } else { f64::NAN };
-                                let left = if left.is_finite() { format!("  {}", mmss(left)) } else { String::new() };
-                                format!("{n}/{total}{left}")
-                            }
-                            "waiting" => format!("0/{total}"),
-                            _ => format!("{total}/{total}  {}", mmss(t)),
-                        };
-                        let f = match stage { "frames" => 0.9 * n as f32 / total as f32, "solving" => 0.9, "map" => 0.93, "explain" => 0.97, _ => 0.0 };
-                        blocks(ui, f, 180.0, &text);
-                    }
-                    crate::scan::Phase::Stitching => {
-                        let t = j.stitch_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-                        ui.label(format!("stitching {}", name(j.selection)));
-                        // MStitch's command line tells no progress: the time it took per frame before
-                        let expect = (j.done.max(1) as f64 * app.stitch_per_frame).max(1.0);
-                        blocks(ui, (t / expect).min(0.95) as f32, 120.0, &mmss(t));
-                    }
-                    _ => {}
-                }
+            // the last two jobs only, as bars with numbers (what and how it goes: on the bar's hover; all of them
+            // in the queue window, the details in the log)
+            let rows = job_rows(app);
+            let more = rows.len().saturating_sub(2);
+            if more > 0 && ui.small_button(format!("+{more}")).on_hover_text("all running jobs: the queue window").clicked() {
+                app.queue_open = true;
+            }
+            for r in rows.iter().skip(more) {
+                let resp = ui.scope(|ui| blocks(ui, r.frac, 90.0, &r.numbers)).response;
+                resp.on_hover_text(format!("{}\n{}", r.label, r.detail));
+            }
+            if !rows.is_empty() {
                 ui.separator();
             }
             if let Some(j) = &app.zcal {
@@ -1257,14 +1297,15 @@ pub fn status(app: &mut App, ui: &mut egui::Ui) {
                     }
                     format!("Queue: {} ({})", app.queue.len(), by.iter().map(|(o, n)| format!("{o} x{n}")).collect::<Vec<_>>().join(", "))
                 };
-                if ui.button("Queue...").clicked() {
+                // compact: Q with the number waiting (and running), the rest on hover and in the window
+                let left = app.time_left();
+                let hover = if left > 0.0 { format!("{label}\nall done in ~{}", mmss(left)) } else { label };
+                if ui.button(format!("Q {}", app.queue.len())).on_hover_text(hover).clicked() {
                     app.queue_open = !app.queue_open;
                 }
-                let left = app.time_left();
                 if left > 0.0 {
-                    ui.label(RichText::new(format!("all done in ~{}", mmss(left))).strong());
+                    ui.label(RichText::new(mmss(left)).monospace());
                 }
-                ui.label(label);
                 if app.paused {
                     ui.label(RichText::new("paused").color(Color32::from_rgb(250, 190, 60)));
                 }
@@ -1302,18 +1343,24 @@ pub fn queue(app: &mut App, ctx: &egui::Context) {
         });
         ui.label(RichText::new("Drag a row by its handle to change the order. Scans with the objective on the microscope go first; for the next objective the queue stops and asks for it. Kept with the project: nothing is lost if the program is closed.").weak().size(11.5));
         ui.separator();
-        // the scan running now
-        for j in &app.jobs {
-            let jb = j.lock().unwrap();
-            if jb.phase == crate::scan::Phase::Scanning {
-                let name = app.proj.sample().selections.iter().find(|s| s.id == jb.selection).map(|s| s.name.clone()).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                    crate::icons::paint(ui, if jb.pause { crate::icons::Icon::Pause } else { crate::icons::Icon::Play }, r, Color32::from_rgb(90, 210, 120));
-                    ui.label(RichText::new(format!("{} {name}", jb.mode.name())).strong());
-                    blocks(ui, jb.done as f32 / jb.total.max(1) as f32, 160.0, &format!("{} / {}", jb.done, jb.total));
-                });
-            }
+        // running now: the scan and every stitch, each with its bar
+        let rows = job_rows(app);
+        if !rows.is_empty() {
+            ui.label(RichText::new("Running").strong());
+            egui::Grid::new("running").num_columns(3).spacing([10.0, 4.0]).show(ui, |ui| {
+                for r in &rows {
+                    ui.horizontal(|ui| {
+                        let (rc, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        crate::icons::paint(ui, if r.paused { crate::icons::Icon::Pause } else { crate::icons::Icon::Play }, rc, Color32::from_rgb(90, 210, 120));
+                        ui.label(RichText::new(&r.label).strong());
+                    });
+                    blocks(ui, r.frac, 160.0, &r.numbers);
+                    ui.label(RichText::new(&r.detail).weak().size(11.5));
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new("Waiting").strong());
         }
         let sels = app.proj.sample().selections.clone();
         let mut act: Option<(usize, Option<usize>)> = None; // (from, to) or remove
