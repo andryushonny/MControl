@@ -13,3 +13,7 @@ mc-server-state.json
 snap.*
 .venv/
 node_modules
+
+# experiments: the notebooks only (data, screenshots and outputs stay local)
+experiments/**/data/
+experiments/**/out/
