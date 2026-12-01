@@ -238,6 +238,14 @@ pub struct App {
     pub thumbs_kept: std::collections::HashMap<String, Vec<Picture>>,
     pub last_thumb: (P2, Instant),
     pub live_pic: Option<(u64, Picture)>,
+    /// MStitchX beside the live camera: the MStitchX map under the camera loaded, each still picture placed on
+    /// it (the camera's rectangle and picture are drawn there: camera and map always agree)
+    pub xlive: Option<(String, Arc<crate::stitchx::XProc>)>,
+    pub xlive_sent: Instant,
+    pub xlive_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub xlive_failed: Option<Instant>,
+    /// the last placement: (map, that selection's fix, MStitchX's answer)
+    pub xlive_fix: Option<(String, Option<geom::Affine>, serde_json::Value)>,
     pub jobs: Vec<Arc<Mutex<scan::Job>>>,
     pub export: Option<Arc<Mutex<ExportState>>>,
     pub calib: Option<Arc<Mutex<calib::Calib>>>,
@@ -429,6 +437,11 @@ impl App {
             thumbs_kept: Default::default(),
             last_thumb: ([f64::MAX, f64::MAX], Instant::now()),
             live_pic: None,
+            xlive: None,
+            xlive_sent: Instant::now(),
+            xlive_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            xlive_failed: None,
+            xlive_fix: None,
             jobs: vec![],
             export: None,
             calib: None,
@@ -1669,6 +1682,96 @@ impl App {
     }
 
     /// Finished scans: record them in the project, load their maps; their frames go into the preview.
+    /// Where the camera's picture really is on the map under it (MStitchX maps): the stage has no encoder and
+    /// misses by its repeatability and backlash; MStitchX matches the still picture with the map's frames.
+    fn poll_xlive(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.proj.scan.stitcher != "mstitchx" {
+            self.xlive = None;
+            self.xlive_fix = None;
+            return;
+        }
+        let live = {
+            let s = self.link.state.lock().unwrap();
+            s.live.as_ref().map(|l| (l.xyz, l.moving))
+        };
+        let Some((xyz, moving)) = live else { return };
+        let p = [xyz[0], xyz[1]];
+        if let Some((name, x)) = &self.xlive {
+            if let Some(v) = x.live.lock().unwrap().take() {
+                self.xlive_busy.store(false, Ordering::SeqCst);
+                let fix = self.proj.sample().selections.iter().find(|s| s.best_scan().and_then(|b| b.map.as_ref()) == Some(name)).and_then(|s| s.fix);
+                self.xlive_fix = Some((name.clone(), fix, v));
+            }
+        }
+        // a placement holds while the stage stands where it was taken
+        if let Some((_, _, v)) = &self.xlive_fix {
+            let st = [v["stage_um"][0].as_f64().unwrap_or(f64::NAN), v["stage_um"][1].as_f64().unwrap_or(f64::NAN)];
+            if moving || !(geom::len(geom::sub(st, p)) < 0.3) {
+                self.xlive_fix = None;
+            }
+        }
+        if moving || self.xlive_busy.load(Ordering::SeqCst) || self.xlive_sent.elapsed() < std::time::Duration::from_millis(800) {
+            return;
+        }
+        if self.xlive_failed.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+            return;
+        }
+        // the MStitchX map under the camera (shown ones, from the top)
+        let mut want: Option<String> = None;
+        for s in self.proj.sample().selections.iter().filter(|s| s.visible) {
+            let Some(m) = s.best_scan().and_then(|b| b.map.clone()) else { continue };
+            if !self.proj.path(&m).join("mstitchx_poses.json").exists() {
+                continue;
+            }
+            if let (Some(raw), Some(&(w, h))) = (self.map_raw.get(&m), self.map_size.get(&m)) {
+                let uv = s.fix.map(|f| raw.then(&f)).unwrap_or(*raw).inverse().apply(p);
+                if uv[0] >= 0.0 && uv[1] >= 0.0 && uv[0] < w as f64 && uv[1] < h as f64 {
+                    want = Some(m);
+                    break;
+                }
+            }
+        }
+        let Some(m) = want else { return };
+        self.xlive_sent = Instant::now();
+        if self.xlive.as_ref().is_none_or(|(n, x)| n != &m || !x.alive()) {
+            let dir = self.proj.path(&m);
+            let frames = dir.parent().map(|d| d.join("frames")).unwrap_or_else(|| dir.clone());
+            match crate::stitchx::XProc::companion(&self.proj.scan.mstitchx, self.link.clone(), &frames, &dir, &self.proj.scan.x_matcher) {
+                Ok(x) => self.xlive = Some((m, Arc::new(x))),
+                Err(e) => {
+                    self.message = format!("live on the map: {e}");
+                    self.xlive_failed = Some(Instant::now());
+                }
+            }
+            return;
+        }
+        let Some((_, x)) = &self.xlive else { return };
+        if x.loaded.lock().unwrap().is_none() {
+            return; // still reading the map's frames
+        }
+        // a full frame where the camera stands, made as the scan makes its frames, placed by MStitchX
+        self.xlive_busy.store(true, Ordering::SeqCst);
+        let (x, link, optics, busy) = (x.clone(), self.link.clone(), self.proj.optics().clone(), self.xlive_busy.clone());
+        let stem = self.proj.path(&m).join("live").join("now");
+        std::thread::spawn(move || {
+            let r = (|| -> Result<(), String> {
+                let f = link.snap(json!({"x": p[0], "y": p[1], "settle_ms": 0.0}))?;
+                let raw = pixels::unpack(&f.meta, &f.data)?;
+                let sensor = raw.undistorted_scaled(&optics, 1.0);
+                std::fs::create_dir_all(stem.parent().unwrap()).map_err(|e| e.to_string())?;
+                let mut meta = f.meta.clone();
+                meta["fmt"] = json!(sensor.fmt);
+                sensor.save(&meta, &stem).map_err(|e| e.to_string())?;
+                x.send(&json!({"type": "live", "path": crate::stitchx::frame_path(&stem), "meta": meta}));
+                Ok(())
+            })();
+            if r.is_err() {
+                busy.store(false, Ordering::SeqCst);
+            }
+        });
+    }
+
     fn poll_jobs(&mut self) {
         let mut finished = vec![];
         let mut asked: Option<String> = None;
@@ -2246,7 +2349,7 @@ impl App {
         let stamp = now_text().replace([':', ' '], "-");
         let map = frames.parent().unwrap_or(&frames).join(format!("map_{stamp}"));
         let s = self.scan_settings(&sel, sc.mode);
-        let job = scan::restitch(id, sc.mode, s, frames, map);
+        let job = scan::restitch(self.link.clone(), id, sc.mode, s, frames, map);
         self.jobs.push(job);
         self.message = format!("{}: stitching the {} scan again", sel.name, sc.mode.name());
     }
@@ -2887,6 +2990,7 @@ impl eframe::App for App {
         let t0 = Instant::now();
         self.load_maps();
         self.poll_jobs();
+        self.poll_xlive();
         self.poll_calibration();
         self.poll_flat();
         self.poll_zcal();

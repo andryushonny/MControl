@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.0
+- MStitchX 0.3 (installed by itself). Its map is in colour (each Bayer cell one pixel, as MStitch's), every object (cross, crystal, dirt) drawn whole from the one frame that sees it best, seams only through bare substrate, nothing blended or smoothed. The lithography crosses are its ruler: found in every frame, numbered on the sample's drawing (when its lattice is known), they hold the frames; one in five is kept out and measures the map in um, the scale against the drawing in ppm. It checks itself (pairs around every triangle must close; the network and the phase correlation must agree) and ends with a gate: the job's log says whether the map passes, and what does not yet. Frames over bare substrate it could not tie, objects no frame saw whole, wrong exposure: asked again by itself (a reshoot selection in the queue; the exposure changed).
+- The camera on the map: with MStitchX chosen, the picture the camera shows when the stage stands still is placed on the MStitchX map under it (about once a second). The camera's rectangle and its picture are drawn there - the camera and the map always agree - green, with how far the stage was off; the stage's own rectangle stays faint beside it.
+- Stitch again (an old scan) goes through MStitchX too when it is chosen: yesterday's frames get the new map without scanning again (MStitch if MStitchX gives none).
+- MStitchX is told the sample's drawing (its crosses' lattice) at the start of a scan.
+- In the map folder: explain/index.html - the pairs worth a look, with the network's matches as green lines.
+
 ## 0.11.1
 - MStitchX brought to 0.2.2 at the start: faster on the graphics card; wrong matches over bare substrate and on repeated structures kept out; scans already made can be stitched with it (`python -m mstitchx run <scan folder> --out <folder>`). On the same simulated frames it is truer than MStitch 0.9.1 at the tails (95 % of frames within 0.06 - 0.28 um against 0.07 - 0.44 um; the worst 0.09 - 0.29 um against 0.85 - 1.10 um).
 

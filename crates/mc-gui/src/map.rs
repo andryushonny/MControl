@@ -540,7 +540,17 @@ fn live(app: &mut App, ctx: &egui::Context, painter: &egui::Painter, view: &View
         s.live.as_ref().map(|l| (l.seq, l.rgb.clone(), l.div, l.xyz, l.moving))
     };
     let Some((seq, rgb, div, xyz, moving)) = live else { return };
-    let p = [xyz[0], xyz[1]];
+    let stage = [xyz[0], xyz[1]];
+    // where the picture really is on the MStitchX map under it (while the stage stands where it was placed):
+    // the rectangle and the picture are drawn there, so the camera and the map always agree
+    let placed: Option<(P2, f64)> = app.xlive_fix.as_ref().and_then(|(_, fix, v)| {
+        if !v["ok"].as_bool().unwrap_or(false) {
+            return None;
+        }
+        let q = [v["picture_um"][0].as_f64()?, v["picture_um"][1].as_f64()?];
+        Some((fix.map(|f| f.apply(q)).unwrap_or(q), v["spread_um"].as_f64().unwrap_or(0.0)))
+    });
+    let p = placed.map(|x| x.0).unwrap_or(stage);
     if app.live_pic.as_ref().map(|x| x.0) != Some(seq) {
         app.live_pic = Some((seq, thumb_picture(&app.proj.optics(), p, rgb.clone(), div, 1.0, 0)));
         // the preview map keeps a small copy wherever the camera stood still
@@ -561,7 +571,22 @@ fn live(app: &mut App, ctx: &egui::Context, painter: &egui::Painter, view: &View
         pic.evict(app.frame_no, 2);
     }
     let corners: Vec<Pos2> = app.proj.optics().frame_corners(p).iter().map(|c| view.to_screen(*c)).collect();
-    let col = if moving { Color32::from_rgb(255, 170, 0) } else { Color32::from_rgb(80, 200, 255) };
+    let col = if moving {
+        Color32::from_rgb(255, 170, 0)
+    } else if let Some((_, spread)) = placed {
+        // placed by the pictures: green; their matches disagreeing (> 0.3 um): orange
+        if spread <= 0.3 { Color32::from_rgb(60, 220, 90) } else { Color32::from_rgb(255, 140, 40) }
+    } else {
+        Color32::from_rgb(80, 200, 255)
+    };
+    if placed.is_some() {
+        // where the stage says, faint: the difference is the stage's error here
+        let sc: Vec<Pos2> = app.proj.optics().frame_corners(stage).iter().map(|c| view.to_screen(*c)).collect();
+        painter.add(Shape::closed_line(sc, Stroke::new(1.0, Color32::from_rgba_unmultiplied(160, 160, 160, 120))));
+        let d = geom::len(geom::sub(p, stage));
+        let tl = corners.iter().fold(Pos2::new(f32::MAX, f32::MAX), |a, c| Pos2::new(a.x.min(c.x), a.y.min(c.y)));
+        painter.text(tl + egui::vec2(4.0, -16.0), Align2::LEFT_TOP, format!("camera on the map, {d:.2} um from the stage"), FontId::monospace(11.0), col);
+    }
     painter.add(Shape::closed_line(corners, Stroke::new(1.5, col)));
     let c = view.to_screen(p);
     let ch = Color32::from_rgba_unmultiplied(255, 255, 255, 110);

@@ -396,11 +396,7 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
                 }
             });
             if let (Some(p), Some(xc)) = (&x, &s.x) {
-                let z = s.optics.zoom();
-                let (w, h) = (s.optics.frame[0] as usize, s.optics.frame[1] as usize);
-                // how far the stage may miss: from the objective's profile when it has one, else 5 um (what MStitch assumes)
-                let rep = s.optics.profile_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice::<Value>(&d).ok()).and_then(|v| v["repeatability_um"].as_f64()).unwrap_or(5.0);
-                let sess = crate::stitchx::session(w, h, s.optics.m, z, rep);
+                let sess = x_session(&s);
                 p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": sess, "matcher": xc.matcher,
                                "selection": selection, "rect": [rect.x0, rect.y0, rect.x1, rect.y1]}));
             }
@@ -429,8 +425,81 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
     job
 }
 
-/// Stitch frames scanned before into `map_dir` (nothing scanned). Runs on its own thread.
-pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, map_dir: PathBuf) -> Arc<Mutex<Job>> {
+/// What MStitchX is told about the camera, the stage and the sample's drawing (its crosses: the map's ruler).
+pub fn x_session(s: &Settings) -> Value {
+    let z = s.optics.zoom();
+    let (w, h) = (s.optics.frame[0] as usize, s.optics.frame[1] as usize);
+    // how far the stage may miss: from the objective's profile when it has one, else 5 um (what MStitch assumes)
+    let rep = s.optics.profile_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice::<Value>(&d).ok()).and_then(|v| v["repeatability_um"].as_f64()).unwrap_or(5.0);
+    let mut sess = crate::stitchx::session(w, h, s.optics.m, z, rep);
+    if let Some(d) = &s.drawing {
+        let mut j = json!({"name": d.name, "key": d.key, "origin": d.origin, "pitch": d.pitch, "n": d.n,
+                           "cross_offset": [0.1, 0.1], "arm_um": 5.0, "width_um": 0.2});
+        if let Some(a) = d.stage_to_drawing {
+            j["stage_to_drawing"] = json!([[a.0[0], a.0[1], a.0[2]], [a.0[3], a.0[4], a.0[5]]]);
+        }
+        sess["drawing"] = j;
+    }
+    sess
+}
+
+/// Frames scanned before, stitched by MStitchX: fed in the order they were taken, as if live.
+fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path, job: &Arc<Mutex<Job>>) -> Result<(), String> {
+    let xc = s.x.as_ref().ok_or("no MStitchX")?;
+    let p = crate::stitchx::XProc::spawn(&xc.cmd, job.clone(), link.clone())?;
+    p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": x_session(s), "matcher": xc.matcher}));
+    let mut frames: Vec<(f64, String, PathBuf, Value)> = vec![];
+    for e in std::fs::read_dir(frames_dir).map_err(|e| e.to_string())?.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".json") else { continue };
+        let Some(rc) = stem.strip_prefix('r') else { continue };
+        let Some((j, i)) = rc.split_once("_c") else { continue };
+        let (Ok(j), Ok(i)) = (j.parse::<usize>(), i.parse::<usize>()) else { continue };
+        let npy = frames_dir.join(format!("{stem}.npy"));
+        if !npy.exists() {
+            continue;
+        }
+        let Ok(mut m) = std::fs::read(e.path()).map_err(|e| e.to_string()).and_then(|d| serde_json::from_slice::<Value>(&d).map_err(|e| e.to_string())) else { continue };
+        m["id"] = json!(j * 100_000 + i);
+        m["row"] = json!(j);
+        m["col"] = json!(i);
+        let t = m["t_exp_start"].as_f64().unwrap_or((j * 100_000 + i) as f64);
+        frames.push((t, name, npy, m));
+    }
+    frames.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    if frames.is_empty() {
+        return Err("no frames".into());
+    }
+    // scans before 0.10 do not say which way each row ran: from the order the frames were taken in
+    let mut rows: std::collections::BTreeMap<u64, Vec<usize>> = Default::default();
+    for (k, f) in frames.iter().enumerate() {
+        rows.entry(f.3["row"].as_u64().unwrap_or(0)).or_default().push(k);
+    }
+    for ks in rows.values() {
+        let x = |k: usize| frames[k].3["xyz_um"][0].as_f64().unwrap_or(0.0);
+        let d = if ks.len() > 1 && x(ks[ks.len() - 1]) < x(ks[0]) { -1 } else { 1 };
+        for &k in ks {
+            if frames[k].3.get("dir").is_none() {
+                frames[k].3["dir"] = json!(d);
+                frames[k].3["approach"] = json!([d, 1]);
+            }
+        }
+    }
+    for (_, _, npy, m) in &frames {
+        if job.lock().unwrap().stop {
+            return Err("stopped".into());
+        }
+        p.send(&json!({"type": "frame", "path": npy, "meta": m}));
+    }
+    match p.finish(std::time::Duration::from_secs(4 * 3600)) {
+        Some((m, _)) if m.join("manifest.json").exists() => Ok(()),
+        _ => Err("MStitchX gave no map".into()),
+    }
+}
+
+/// Stitch frames scanned before into `map_dir` (nothing scanned). Runs on its own thread. With MStitchX chosen,
+/// MStitchX stitches them (MStitch if it gives no map).
+pub fn restitch(link: Arc<Link>, selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, map_dir: PathBuf) -> Arc<Mutex<Job>> {
     let n = std::fs::read_dir(&frames_dir).map(|d| d.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".json") && e.file_name().to_string_lossy().starts_with('r')).count()).unwrap_or(0);
     let job = Arc::new(Mutex::new(Job {
         selection,
@@ -458,7 +527,13 @@ pub fn restitch(selection: u32, mode: Mode, s: Settings, frames_dir: PathBuf, ma
     std::thread::Builder::new()
         .name("stitch".into())
         .spawn(move || {
-            let r = stitch(&s, mode, &frames_dir, &map_dir, &j2);
+            let r = match s.x.is_some() {
+                true => x_restitch(&link, &s, &frames_dir, &map_dir, &j2).or_else(|e| {
+                    j2.lock().unwrap().log.push(format!("MStitchX: {e}; MStitch stitches it"));
+                    stitch(&s, mode, &frames_dir, &map_dir, &j2)
+                }),
+                false => stitch(&s, mode, &frames_dir, &map_dir, &j2),
+            };
             let mut j = j2.lock().unwrap();
             j.phase = match r {
                 Ok(()) => Phase::Done,

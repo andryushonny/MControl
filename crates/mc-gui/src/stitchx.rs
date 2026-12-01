@@ -13,17 +13,31 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct XProc {
-    child: Child,
+    child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
     /// the map MStitchX made (its "result"), and its report
     pub result: Arc<Mutex<Option<(PathBuf, Value)>>>,
     /// answers to MStitchX's requests, written back by the next send (one writer)
     answers: Arc<Mutex<Vec<Value>>>,
+    /// the last "live" answer (where the camera's picture is on the map) and "loaded"
+    pub live: Arc<Mutex<Option<Value>>>,
+    pub loaded: Arc<Mutex<Option<Value>>>,
 }
 
 impl XProc {
     /// Starts `cmd serve` (e.g. "python -m mstitchx"), says hello, and reads its messages on a thread of its own.
     pub fn spawn(cmd: &str, job: Arc<Mutex<Job>>, link: Arc<Link>) -> Result<XProc, String> {
+        Self::spawn_with(cmd, Some(job), link)
+    }
+
+    /// The live companion: no scan of its own; a map loaded, the camera's pictures placed on it.
+    pub fn companion(cmd: &str, link: Arc<Link>, frames: &Path, map: &Path, matcher: &str) -> Result<XProc, String> {
+        let x = Self::spawn_with(cmd, None, link)?;
+        x.send(&json!({"type": "load", "rec": frames, "map": map, "matcher": matcher}));
+        Ok(x)
+    }
+
+    fn spawn_with(cmd: &str, job: Option<Arc<Mutex<Job>>>, link: Arc<Link>) -> Result<XProc, String> {
         let parts: Vec<String> = shell_words(cmd);
         if parts.is_empty() {
             return Err("MStitchX: no command set".into());
@@ -41,14 +55,29 @@ impl XProc {
         let result = Arc::new(Mutex::new(None));
         let answers = Arc::new(Mutex::new(Vec::<Value>::new()));
         let ans2 = answers.clone();
-        let x = XProc { child, stdin: Mutex::new(stdin), result: result.clone(), answers };
+        let live = Arc::new(Mutex::new(None));
+        let loaded = Arc::new(Mutex::new(None));
+        let (live2, loaded2) = (live.clone(), loaded.clone());
+        let x = XProc { child: Mutex::new(child), stdin: Mutex::new(stdin), result: result.clone(), answers, live, loaded };
         std::thread::Builder::new()
             .name("mstitchx".into())
             .spawn(move || {
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
-                    let reply = handle(&m, &job, &link, &result);
+                    match m["type"].as_str().unwrap_or("") {
+                        "live" => {
+                            *live2.lock().unwrap() = Some(m);
+                            continue;
+                        }
+                        "loaded" => {
+                            *loaded2.lock().unwrap() = Some(m);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let Some(job) = &job else { continue };
+                    let reply = handle(&m, job, &link, &result);
                     if let Some(r) = reply {
                         ans2.lock().unwrap().push(r);
                     }
@@ -57,6 +86,10 @@ impl XProc {
             .map_err(|e| e.to_string())?;
         x.send(&json!({"type": "hello", "version": env!("CARGO_PKG_VERSION")}));
         Ok(x)
+    }
+
+    pub fn alive(&self) -> bool {
+        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
 
     pub fn send(&self, v: &Value) {
@@ -70,14 +103,14 @@ impl XProc {
     }
 
     /// "finish", then the map MStitchX made (waits up to `limit`)
-    pub fn finish(&mut self, limit: Duration) -> Option<(PathBuf, Value)> {
+    pub fn finish(&self, limit: Duration) -> Option<(PathBuf, Value)> {
         self.send(&json!({"type": "finish"}));
         let t = Instant::now();
         while t.elapsed() < limit {
             if let Some(r) = self.result.lock().unwrap().take() {
                 return Some(r);
             }
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Ok(Some(_)) = self.child.lock().unwrap().try_wait() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -88,7 +121,7 @@ impl XProc {
 
 impl Drop for XProc {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let _ = self.child.lock().unwrap().kill();
     }
 }
 
@@ -139,6 +172,13 @@ fn handle(m: &Value, job: &Arc<Mutex<Job>>, link: &Arc<Link>, result: &Arc<Mutex
             None
         }
         "result" => {
+            // the gate: what holds and what does not, in the job's log
+            let a = &m["report"]["acceptance"];
+            if let Some(checks) = a["checks"].as_array() {
+                let bad: Vec<String> = checks.iter().filter(|c| c["ok"] == json!(false)).map(|c| format!("{} ({})", c["check"].as_str().unwrap_or(""), c["value"])).collect();
+                let line = if a["pass"] == json!(true) { "MStitchX: the map passes every check".to_string() } else { format!("MStitchX: not yet: {}", bad.join("; ")) };
+                job.lock().unwrap().log.push(line);
+            }
             let p = PathBuf::from(m["map"].as_str().unwrap_or(""));
             *result.lock().unwrap() = Some((p, m["report"].clone()));
             None
