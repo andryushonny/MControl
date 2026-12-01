@@ -167,7 +167,7 @@ fn install(st: &Arc<Mutex<State>>, want: &str, wheel: Option<String>) -> Result<
 }
 
 /// The oldest MStitchX this program works with: an older copy is updated from its repository at the start.
-const MSTITCHX_MIN: &str = "0.3.0";
+const MSTITCHX_MIN: &str = "0.3.1";
 
 /// MStitchX (the live stitcher) in the same copy, from its repository.
 fn mstitchx(st: &Arc<Mutex<State>>) -> Result<(), String> {
