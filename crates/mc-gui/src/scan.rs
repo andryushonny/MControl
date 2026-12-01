@@ -446,6 +446,12 @@ pub fn x_session(s: &Settings) -> Value {
 /// Frames scanned before, stitched by MStitchX: fed in the order they were taken, as if live.
 fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path, job: &Arc<Mutex<Job>>) -> Result<(), String> {
     let xc = s.x.as_ref().ok_or("no MStitchX")?;
+    // one MStitchX stitch on the graphics card at a time: several at once share its 4 GB and its time, each
+    // slower than waiting its turn
+    job.lock().unwrap().x_status = Some(json!({"stage": "waiting for the graphics card"}));
+    let _card = crate::stitchx::CARD.lock().unwrap_or_else(|e| e.into_inner());
+    job.lock().unwrap().x_status = Some(json!({"stage": "starting"}));
+    job.lock().unwrap().stitch_at = Some(Instant::now());
     let p = crate::stitchx::XProc::spawn(&xc.cmd, job.clone(), link.clone())?;
     p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": x_session(s), "matcher": xc.matcher}));
     let mut frames: Vec<(f64, String, PathBuf, Value)> = vec![];
@@ -485,6 +491,7 @@ fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path,
             }
         }
     }
+    job.lock().unwrap().total = frames.len();
     for (_, _, npy, m) in &frames {
         if job.lock().unwrap().stop {
             return Err("stopped".into());

@@ -12,6 +12,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The graphics card: one MStitchX stitch of frames scanned before at a time.
+pub static CARD: Mutex<()> = Mutex::new(());
+
 pub struct XProc {
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,

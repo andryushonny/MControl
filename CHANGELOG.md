@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.3
+- MStitchX 0.3.3 at the start. 0.3.2 failed every frame on the graphics card ("TypeError: can't convert cuda:0 device type tensor to numpy"): it matched nothing, and each map then fell back to MStitch after the wait. Fixed.
+- MStitchX's progress: "MStitchX <selection>: 230/1000 frames, 12:40 left" (from its own pace), then solving, drawing the map, the pictures of the worst pairs.
+- Stitching scans again with MStitchX: one at a time on the graphics card ("waiting for the graphics card" for the others): five at once shared its memory and its time, each slower than waiting its turn.
+
 ## 0.12.2
 - MStitchX 0.3.2 at the start: the graphics card now also prepares every frame (Bayer to grey, flat field, exposure check, objects and cross candidates, defocus against the neighbours) and draws the map's tiles; the processor only reads the files, labels the object masks, refines the few cross candidates on small crops and keeps the books. The same results, from the same formulas.
 
