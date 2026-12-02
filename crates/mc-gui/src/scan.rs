@@ -186,6 +186,11 @@ pub struct XCfg {
     pub cmd: String,
     pub matcher: String,
     pub col_steps: usize,
+    /// sensor pixels per frame pixel each way: 2 for a draft (one Bayer cell, grey, 8 bits: a frame 8 times
+    /// smaller on disk), 1 for quality (the sensor's own pixels)
+    pub bin: usize,
+    /// a draft: phase correlation only, the map kept in grey
+    pub draft: bool,
 }
 
 /// The snake for MStitchX: rows along X as `plan` puts them (the overlap across rows), frames along each row
@@ -431,11 +436,22 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
 
 /// What MStitchX is told about the camera, the stage and the sample's drawing (its crosses: the map's ruler).
 pub fn x_session(s: &Settings) -> Value {
+    x_session_bin(s, s.x.as_ref().map(|x| x.bin).unwrap_or(1))
+}
+
+/// The session for frames binned `bin` x `bin` (as they are on disk: a draft's are 2, older scans' 1).
+pub fn x_session_bin(s: &Settings, bin: usize) -> Value {
     let z = s.optics.zoom();
-    let (w, h) = (s.optics.frame[0] as usize, s.optics.frame[1] as usize);
+    let b = bin.max(1);
+    let (w, h) = (s.optics.frame[0] as usize / b, s.optics.frame[1] as usize / b);
     // how far the stage may miss: from the objective's profile when it has one, else 5 um (what MStitch assumes)
     let rep = s.optics.profile_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice::<Value>(&d).ok()).and_then(|v| v["repeatability_um"].as_f64()).unwrap_or(5.0);
-    let mut sess = crate::stitchx::session(w, h, s.optics.m, z, rep);
+    // a frame pixel of a binned frame is b sensor pixels each way: b times fewer of them per um
+    let m = s.optics.m.map(|v| v / b as f64);
+    let mut sess = crate::stitchx::session(w, h, m, z, rep);
+    if s.x.as_ref().is_some_and(|x| x.draft) {
+        sess["draft"] = json!(true);
+    }
     if let Some(d) = &s.drawing {
         let mut j = json!({"name": d.name, "key": d.key, "origin": d.origin, "pitch": d.pitch, "n": d.n,
                            "cross_offset": [0.1, 0.1], "arm_um": 5.0, "width_um": 0.2});
@@ -456,7 +472,9 @@ fn x_restitch(link: &Arc<Link>, s: &Settings, frames_dir: &Path, map_dir: &Path,
     job.lock().unwrap().x_status = Some(json!({"stage": "frames", "frames": 0}));
     job.lock().unwrap().stitch_at = Some(Instant::now());
     let p = crate::stitchx::XProc::spawn(&xc.cmd, job.clone(), link.clone())?;
-    p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": x_session(s), "matcher": xc.matcher}));
+    // the frames as they are on disk: a draft's binned (their header says), older scans' the sensor's own
+    let bin = std::fs::read(frames_dir.join("r000_c000.json")).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()).and_then(|m| m["bin"].as_u64()).unwrap_or(1) as usize;
+    p.send(&json!({"type": "start", "rec": frames_dir, "out": map_dir, "session": x_session_bin(s, bin), "matcher": xc.matcher}));
     let mut frames: Vec<(f64, String, PathBuf, Value)> = vec![];
     for e in std::fs::read_dir(frames_dir).map_err(|e| e.to_string())?.filter_map(|e| e.ok()) {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -821,14 +839,27 @@ fn shoot(link: &Link, job: &Mutex<Job>, s: &Settings, dir: &Path, x: Option<&cra
         meta["x_id"] = json!(t.id);
     }
     let stem = dir.join(&t.stem);
-    sensor.save(&meta, &stem).map_err(|e| e.to_string())?;
+    // a draft: the frame kept as grey, one pixel per Bayer cell, 8 bits (8 times smaller than the sensor's)
+    let bin = x.map(|_| s.x.as_ref().map(|c| c.bin).unwrap_or(1)).unwrap_or(1);
+    let binned;
+    let kept: &pixels::Sensor = if bin > 1 {
+        binned = sensor.bin_mono(bin);
+        meta["w"] = json!(binned.w);
+        meta["h"] = json!(binned.h);
+        meta["fmt"] = json!(binned.fmt);
+        meta["bin"] = json!(bin);
+        &binned
+    } else {
+        &sensor
+    };
+    kept.save(&meta, &stem).map_err(|e| e.to_string())?;
     if let Some(p) = x {
         let mut m = meta.clone();
         m["id"] = json!(t.id);
             if let Some(o) = t.retake_of {
                 m["retake_of"] = json!(o);
             }
-        m["fmt"] = json!(sensor.fmt);
+        m["fmt"] = json!(kept.fmt);
         p.send(&json!({"type": "frame", "path": crate::stitchx::frame_path(&stem), "meta": m}));
     }
     let mut thumb = sensor.rgb(4);

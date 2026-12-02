@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+- Quick scan is now **Draft scan** (Draft Stitch): an overview stitched by phase correlation only (MStitchX, on the card when there is one) as it is scanned, at its own overlap (Settings: Draft overlap, 25 %). Its frames are kept as grey 8-bit, one pixel per Bayer cell (8 times smaller than the sensor's 16-bit frames), its map in grey. Quality scans stay colour and neural.
+- The **editor** (Edit on a selection with a MStitchX map): the map shown as its frames; drag a frame onto the drawing's crosses (the arrows: one frame pixel, Shift ten), Shift + drag moves all of them together. Save keeps each frame's own offset in pixels beside the map (edits.json) and has MStitchX draw the map again from the frames where they now are.
+- The **drawing over the maps** (in the editor): Optical 30 x 30 or E-beam 56 x 56 from its DXF, fixed; placed with one of its crosses on the middle of the view, turned in 0.1 degree steps, mirrored, or from the signed crosses; crosses from afar, every outline and the numbers closer; "the middle of the view: by cross (X, Y)".
+- Maps take less room: the per-pixel frame numbers beside each tile were 8 bytes a pixel (more than the picture), now compressed (MStitchX 0.4.0).
+
 ## 0.13.2
 - The snake's step is back to normal: frames along a row at the same overlap as the rows (the frame's width times 1 - overlap, in whole motor steps), not one motor step apart. The overlap is 50 % on both axes, every mode (projects set to it); the "Snake step" setting is gone.
 - No more exposure spam: the camera's exposure is sent only when it changes (not again on every reconnect; the server keeps it), and MStitchX asks for another exposure only after 10 frames in a row wrong the same way, at most twice a scan, never back and forth (MStitchX 0.3.7).

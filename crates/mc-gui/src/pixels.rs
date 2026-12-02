@@ -346,6 +346,28 @@ impl Sensor {
         o
     }
 
+    /// `k` x `k` sensor pixels averaged into one grey 8-bit pixel (k = 2 on a Bayer sensor: one colour cell,
+    /// its luminance), for drafts: an eighth of the room of the 16-bit sensor frame.
+    pub fn bin_mono(&self, k: usize) -> Sensor {
+        let k = k.max(1);
+        let (w, h) = (self.w / k, self.h / k);
+        let shift = self.bits.saturating_sub(8);
+        let mut v = vec![0u16; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut a = 0u32;
+                for dy in 0..k {
+                    let row = (y * k + dy) * self.w + x * k;
+                    for dx in 0..k {
+                        a += self.v[row + dx] as u32;
+                    }
+                }
+                v[y * w + x] = (((a + (k * k / 2) as u32) / (k * k) as u32) >> shift).min(255) as u16;
+            }
+        }
+        Sensor { w, h, bits: 8, fmt: "mono8".into(), v }
+    }
+
     /// Save as MControl's Frame.save does: name.npy (sensor values) + name.json (header). MStitch reads these.
     pub fn save(&self, meta: &Value, stem: &std::path::Path) -> std::io::Result<()> {
         let wide = self.bits > 8;

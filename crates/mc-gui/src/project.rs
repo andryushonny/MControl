@@ -19,6 +19,14 @@ impl Mode {
             Mode::Quality => "quality",
         }
     }
+    /// As the operator sees it: Draft Stitch (phase correlation, an overview in grey) and Quality Stitch (the
+    /// neural matcher, colour). `name` stays the files' word.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Quick => "Draft",
+            Mode::Quality => "Quality",
+        }
+    }
 }
 
 /// One scan of a selection: the frames folder and, once stitched, the map folder (MStitch's output).
@@ -167,6 +175,9 @@ pub struct Sample {
     pub focus_marks: std::collections::BTreeMap<String, Vec<[f64; 3]>>,
     #[serde(default)]
     pub lattice: Option<Lattice>,
+    /// the lithography drawing laid over the maps (Draft editor): fixed while the frames are fitted to it
+    #[serde(default)]
+    pub overlay: Overlay,
     /// the selection the lattice was marked on (its map is the base: the lattice moves with it, the other maps
     /// are aligned onto it)
     #[serde(default)]
@@ -229,7 +240,7 @@ impl Sample {
     }
 
     pub fn new(name: &str) -> Sample {
-        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), focus_marks: Default::default() }
+        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, overlay: Overlay::default(), lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), focus_marks: Default::default() }
     }
 
     /// The box around all selections.
@@ -430,7 +441,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.5, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 3, x_col_steps: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 4, x_col_steps: 1 }
     }
 }
 
@@ -566,6 +577,11 @@ impl Project {
             p.scan.overlap_quick = 0.5;
             p.scan.overlap_quality = 0.5;
             p.scan.x_v = 3;
+        }
+        // 0.14: Draft Stitch (phase correlation, an overview) at its own overlap, a quarter of the frame
+        if p.scan.x_v < 4 {
+            p.scan.overlap_quick = 0.25;
+            p.scan.x_v = 4;
         }
         // 0.13.1: the regions MStitchX asked for again were made into "<name> reshoot" selections; the scan now
         // takes such frames again itself. Those never scanned go (with their place in the queue); scanned ones stay
@@ -712,4 +728,41 @@ fn export_pad() -> f64 {
 }
 fn quality_rounds() -> usize {
     3
+}
+
+/// The drawing over the maps: which (litho key "opt" / "el", "" = off), where (its cross `at_cross` on the stage
+/// point `anchor`), turned by `angle_deg` (0.1 degree steps) and mirrored or not (`hand`: drawing y up -> stage
+/// b = a turned a quarter one way or the other). It stays put: the frames are moved onto it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Overlay {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub anchor: P2,
+    #[serde(default = "mid_cross")]
+    pub at_cross: [i32; 2],
+    #[serde(default)]
+    pub angle_deg: f64,
+    #[serde(default = "plus_one")]
+    pub hand: f64,
+    #[serde(default = "half")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub placed: bool,
+}
+
+fn mid_cross() -> [i32; 2] {
+    [15, 15]
+}
+fn plus_one() -> f64 {
+    1.0
+}
+fn half() -> f32 {
+    0.6
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay { key: String::new(), anchor: [0.0, 0.0], at_cross: mid_cross(), angle_deg: 0.0, hand: 1.0, opacity: 0.6, placed: false }
+    }
 }

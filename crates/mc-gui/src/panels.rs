@@ -228,7 +228,7 @@ pub fn job_rows(app: &App) -> Vec<JobRow> {
                 // the live stitch beside the scan (MStitchX)
                 let live = j.x_status.as_ref().map(|x| format!("; stitched {} (pairs {}, {} behind)", x["frames"].as_u64().unwrap_or(0), x["pairs_ok"].as_u64().unwrap_or(0), x["behind"].as_u64().unwrap_or(0))).unwrap_or_default();
                 out.push(JobRow {
-                    label: format!("{} scan {}", j.mode.name(), name(j.selection)),
+                    label: format!("{} scan {}", j.mode.label(), name(j.selection)),
                     frac: j.done as f32 / j.total.max(1) as f32,
                     numbers: format!("{}/{}  {}", j.done, j.total, mmss(left)),
                     detail: format!("{:.2} s/frame{live}", app.sec_per_frame),
@@ -341,6 +341,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 let nh = app.frames_for(&sel_now, Mode::Quality);
                 let objectives: Vec<String> = app.proj.objectives.iter().map(|o| o.objective.clone()).collect();
                 let nudging = app.nudging;
+                // the Draft editor: the shown map as its frames, each moved by hand onto the drawing
+                let editable = sel_now.best_scan().and_then(|b| b.map.as_ref()).is_some_and(|m| app.proj.path(m).join("mstitchx_poses.json").exists());
+                let editing = app.editor.as_ref().is_some_and(|e| e.sel == sid);
                 let tags = app.proj.tags.clone();
                 let focused = app.focus == Some(app.proj.sample().selections[k].id);
                 let mut changed = false;
@@ -421,7 +424,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     }
                     // the last scans; one without a map says why (the whole reason on hover)
                     for sc in s.scans.iter().rev().take(1) {
-                        let head = format!("{} {} ({} frames)", sc.mode.name(), sc.when, sc.n_frames);
+                        let head = format!("{} {} ({} frames)", sc.mode.label(), sc.when, sc.n_frames);
                         if sc.map.is_some() {
                             ui.label(RichText::new(head).size(11.0).weak());
                         } else {
@@ -475,7 +478,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         }
                         let col = |n: usize, max: usize| if n > max { Color32::from_rgb(240, 90, 70) } else { Color32::GRAY };
                         ui.label(RichText::new(format!("{nq}")).size(11.0).color(col(nq, crate::scan::QUICK_MAX)))
-                            .on_hover_text(format!("frames of a quick scan (at most {})", crate::scan::QUICK_MAX));
+                            .on_hover_text(format!("frames of a Draft scan (at most {})", crate::scan::QUICK_MAX));
                         ui.label(RichText::new("/").size(11.0).weak());
                         ui.label(RichText::new(format!("{nh} frames")).size(11.0).color(col(nh, crate::scan::QUALITY_MAX)))
                             .on_hover_text(format!("frames of a quality scan (at most {})", crate::scan::QUALITY_MAX));
@@ -487,7 +490,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     let why = |n: usize, max: usize| format!("{n} frames, at most {max}: make the selection smaller or use a weaker objective");
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        if ui.add_enabled(nq <= crate::scan::QUICK_MAX, egui::Button::new("Quick scan")).on_hover_text("into the queue: one round").on_disabled_hover_text(why(nq, crate::scan::QUICK_MAX)).clicked() {
+                        if ui.add_enabled(nq <= crate::scan::QUICK_MAX, egui::Button::new("Draft scan")).on_hover_text("into the queue: an overview, stitched by phase correlation as it is scanned, kept in grey; then Edit to fit its frames to the drawing").on_disabled_hover_text(why(nq, crate::scan::QUICK_MAX)).clicked() {
                             action = Some((k, "quick"));
                         }
                         if ui.add_enabled(nh <= crate::scan::QUALITY_MAX, egui::Button::new("Quality scan")).on_hover_text("into the queue: several rounds, the best kept").on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
@@ -505,6 +508,9 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         let moving = nudging == Some(s.id);
                         if ui.add(egui::Button::new("Move").selected(moving)).on_hover_text("fine adjustment by hand: drag the map with the left button, or the arrows (1 px, Shift 10 px); Enter: done. It then stays where you put it").clicked() {
                             action = Some((k, "nudge"));
+                        }
+                        if ui.add_enabled(editable, egui::Button::new("Edit").selected(editing)).on_hover_text("the editor: its frames, each dragged onto the drawing's crosses (Shift: all together), the drawing turned in 0.1 degree steps; Save draws the map again").on_disabled_hover_text("a map stitched by MStitchX (a Draft scan) is edited").clicked() {
+                            action = Some((k, "edit"));
                         }
                         if crate::icons::button(ui, crate::icons::Icon::Note, "", Color32::from_rgb(220, 210, 150)).on_hover_text("notes on this area (into the lab journal)").clicked() {
                             action = Some((k, "notes"));
@@ -554,6 +560,13 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
             match what {
                 "quick" => app.enqueue(id, Mode::Quick),
                 "quality" => app.enqueue(id, Mode::Quality),
+                "edit" => {
+                    if app.editor.as_ref().is_some_and(|e| e.sel == id) {
+                        app.editor = None;
+                    } else {
+                        app.open_editor(id);
+                    }
+                }
                 "up" if k > 0 => app.proj.sample_mut().selections.swap(k, k - 1),
                 "down" if k + 1 < app.proj.sample().selections.len() => app.proj.sample_mut().selections.swap(k, k + 1),
                 "go" => {
@@ -853,8 +866,11 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 });
             });
             ui.end_row();
-            ui.label("Overlap");
-            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.7)).on_hover_text("of neighbouring frames; quick and quality alike (quick is one round of quality). Half the field (0.5): every place in two frames each way, crosses in many").changed();
+            ui.label("Draft overlap");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quick, 0.05..=0.7)).on_hover_text("of neighbouring frames in a Draft scan: an overview by phase correlation, a quarter (0.25) is plenty").changed();
+            ui.end_row();
+            ui.label("Quality overlap");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.7)).on_hover_text("of neighbouring frames in a Quality scan. Half the field (0.5): every place in two frames each way, crosses in many").changed();
             ui.end_row();
             ui.label("Stitcher");
             ui.horizontal(|ui| {
@@ -883,7 +899,7 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             changed |= ui.add(egui::DragValue::new(&mut app.proj.scan.accept_um).speed(0.01).range(0.01..=5.0)).on_hover_text("a map on the drawing is red on its card when a held-out cross is further than this from the drawing").changed();
             ui.end_row();
             ui.label("Quality rounds");
-            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.quality_rounds, 1..=9)).on_hover_text("each scanned and stitched anew, differently (shifted grid, overlap, order); the best is kept. Quick: 1").changed();
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.quality_rounds, 1..=9)).on_hover_text("each scanned and stitched anew, differently (shifted grid, overlap, order); the best is kept. Draft: 1").changed();
             ui.end_row();
             ui.label("Autofocus");
             ui.horizontal(|ui| {
@@ -1376,8 +1392,8 @@ pub fn queue(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new(format!("{}.", k + 1)).weak());
                 ui.label(RichText::new(&t.objective).monospace());
                 ui.label(match &t.round {
-                    Some((_, r, of)) => format!("{} {name}, round {r}/{of}", t.mode.name()),
-                    None => format!("{} {name}", t.mode.name()),
+                    Some((_, r, of)) => format!("{} {name}, round {r}/{of}", t.mode.label()),
+                    None => format!("{} {name}", t.mode.label()),
                 });
                 ui.label(RichText::new(format!("{} frames, ~{}", t.frames, mmss(t.frames as f64 * app.sec_per_frame))).weak());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1405,7 +1421,7 @@ pub fn queue(app: &mut App, ctx: &egui::Context) {
             }
         }
         if app.queue.is_empty() {
-            ui.label(RichText::new("Nothing waiting. Quick scan / Quality scan on a selection puts it here.").weak());
+            ui.label(RichText::new("Nothing waiting. Draft scan / Quality scan on a selection puts it here.").weak());
         }
         if let Some((k, None)) = act {
             app.queue.remove(k);
@@ -1782,7 +1798,7 @@ pub fn summary_window(app: &mut App, ctx: &egui::Context) {
                 if let Some(m) = &sc.map {
                     let t = summary::read(&app.proj.path(m))["when"].as_str().map(|x| x.to_string()).unwrap_or_else(|| sc.when.clone());
                     let round = sc.variant.as_ref().map(|v| format!(" round {}/{}{}", v.round, v.of, if s.chosen.as_deref() == Some(m.as_str()) { " (chosen)" } else { "" })).unwrap_or_default();
-                    all.push((m.clone(), s.id, format!("{t}  {} / {} - {}{round}", smp.name, s.name, sc.mode.name())));
+                    all.push((m.clone(), s.id, format!("{t}  {} / {} - {}{round}", smp.name, s.name, sc.mode.label())));
                     when.push(t);
                 }
             }
@@ -2178,7 +2194,7 @@ pub fn scan_picker(app: &mut App, ctx: &egui::Context) {
             for sc in with_map {
                 let m = sc.map.clone().unwrap();
                 let round = sc.variant.as_ref().map(|v| format!(", round {} of {}", v.round, v.of)).unwrap_or_default();
-                let text = format!("{} {}  ({} frames{round})", sc.mode.name(), sc.when, sc.n_frames);
+                let text = format!("{} {}  ({} frames{round})", sc.mode.label(), sc.when, sc.n_frames);
                 if ui.selectable_label(now.as_deref() == Some(m.as_str()) && sel.shown.is_some(), text).clicked() {
                     pick = Some(Some(m));
                 }
@@ -2301,7 +2317,7 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
                     } else if let Some(sc) = s.best_scan() {
                         // the map that goes out: the one on the map now (picked under the pencil, else the newest)
                         let round = sc.variant.as_ref().map(|v| format!(", round {}/{}", v.round, v.of)).unwrap_or_default();
-                        ui.label(RichText::new(format!("{} {}{round}", sc.mode.name(), sc.when)).weak().size(11.0));
+                        ui.label(RichText::new(format!("{} {}{round}", sc.mode.label(), sc.when)).weak().size(11.0));
                     }
                 });
             }

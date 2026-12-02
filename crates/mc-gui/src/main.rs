@@ -7,6 +7,7 @@ mod calib;
 mod corner;
 mod cross;
 mod drawing;
+mod editor;
 mod export;
 mod focus;
 mod flat;
@@ -19,6 +20,7 @@ mod mstitch_setup;
 mod litho;
 mod link;
 mod map;
+mod overlay;
 mod panels;
 mod picture;
 mod pixels;
@@ -277,6 +279,8 @@ pub struct App {
     pub focusing: Option<Arc<Mutex<Option<Result<(f64, f64, usize), String>>>>>,
     /// the selection whose map the arrows move by hand (Move map)
     pub nudging: Option<u32>,
+    /// the Draft editor: a draft map as its frames, each moved by hand onto the drawing
+    pub editor: Option<editor::Editor>,
     /// Settings: all of them (detailed) or the everyday ones (short)
     pub settings_full: bool,
     /// the selection whose scans are listed to pick the one shown
@@ -458,6 +462,7 @@ impl App {
             auto_exposure: false,
             cam_applied: false,
             cam_sent: None,
+            editor: None,
             watch: watch::Watch::new(),
             objective_hint: None,
             label_edits: HashMap::new(),
@@ -1871,7 +1876,7 @@ impl App {
             };
             self.message = match &jb.phase {
                 scan::Phase::Done => match &jb.warning {
-                    None => format!("{} scan done: {} frames", jb.mode.name(), jb.done),
+                    None => format!("{} scan done: {} frames", jb.mode.label(), jb.done),
                     Some(w) => format!("{} scan done, {w}", jb.mode.name()),
                 },
                 scan::Phase::Failed(e) => format!("scan failed: {e}"),
@@ -1950,7 +1955,8 @@ impl App {
         scan::Settings {
             variant: None,
             optics: self.proj.optics_of(&sel).clone(),
-            overlap: { let _ = mode; self.proj.scan.overlap_quality },
+            // a draft: its own (small) overlap, an overview; quality: the precise one
+            overlap: if mode == project::Mode::Quick { self.proj.scan.overlap_quick } else { self.proj.scan.overlap_quality },
             settle_ms: self.proj.scan.settle_ms,
             back_um: self.proj.scan.back_um,
             step_um: self.proj.step_um,
@@ -1977,10 +1983,14 @@ impl App {
             reference: self.reference_for(sel),
             design: self.design_for(sel),
             average: self.proj.scan.average_frames.max(1),
-            x: (self.proj.scan.stitcher == "mstitchx").then(|| scan::XCfg {
+            // Draft Stitch: MStitchX by phase correlation only (on the card when it has one), frames and map in
+            // grey; Quality Stitch: the neural matcher, colour
+            x: (self.proj.scan.stitcher == "mstitchx" || mode == project::Mode::Quick).then(|| scan::XCfg {
                 cmd: self.proj.scan.mstitchx.clone(),
-                matcher: self.proj.scan.x_matcher.clone(),
+                matcher: if mode == project::Mode::Quick { "pc-gpu".into() } else { self.proj.scan.x_matcher.clone() },
                 col_steps: self.proj.scan.x_col_steps.max(1),
+                bin: if mode == project::Mode::Quick { 2 } else { 1 },
+                draft: mode == project::Mode::Quick,
             }),
             drawing: self.drawing_for(sel),
         }
@@ -2558,7 +2568,7 @@ impl App {
 
     /// Frames a scan of this selection takes, with its objective.
     pub fn frames_for(&self, s: &project::Selection, mode: project::Mode) -> usize {
-        let overlap = { let _ = mode; self.proj.scan.overlap_quality };
+        let overlap = if mode == project::Mode::Quick { self.proj.scan.overlap_quick } else { self.proj.scan.overlap_quality };
         scan::frames(&s.rect, self.proj.optics_of(s), overlap, self.proj.step_um)
     }
 
@@ -2567,7 +2577,7 @@ impl App {
         let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { return };
         let n = self.frames_for(&sel, mode);
         if n > scan::limit(mode) {
-            self.message = format!("{}: {n} frames for a {} scan with {}, at most {}: make it smaller", sel.name, mode.name(), sel.objective, scan::limit(mode));
+            self.message = format!("{}: {n} frames for a {} scan with {}, at most {}: make it smaller", sel.name, mode.label(), sel.objective, scan::limit(mode));
             return;
         }
         if self.queue.iter().any(|t| t.selection == id && t.mode == mode) {
@@ -2739,6 +2749,95 @@ impl App {
 
     /// Move a selection's map by hand by `d` um on the stage: the last word is the operator's. A map moved by
     /// hand is left where it is by Align (the others come onto it). The lattice does not move.
+    /// A map read again from its folder (drawn anew): its pictures dropped, loaded as if new.
+    pub fn reload_map(&mut self, m: &str) {
+        self.maps.remove(m);
+        self.overviews.remove(m);
+        self.map_raw.remove(m);
+        self.map_size.remove(m);
+        self.map_failed.remove(m);
+        self.want_full.insert(m.to_string());
+    }
+
+    /// The Draft editor on a selection's shown map (MStitchX's, with its frames beside it).
+    pub fn open_editor(&mut self, id: u32) {
+        let Some(s) = self.proj.sample().selections.iter().find(|s| s.id == id) else { return };
+        let Some(sc) = s.best_scan() else { return };
+        let Some(m) = sc.map.clone() else { return };
+        let (md, fd) = (self.proj.path(&m), self.proj.path(&sc.frames));
+        match editor::Editor::open(id, &m, &md, &fd) {
+            Ok(e) => {
+                self.editor = Some(e);
+                self.nudging = None;
+            }
+            Err(e) => self.message = e,
+        }
+    }
+
+    /// The editor's window: what is picked, its offset, the drawing, Save / Close.
+    pub fn editor_window(&mut self, ctx: &egui::Context) {
+        let Some(mut ed) = self.editor.take() else { return };
+        let (msg, reload) = ed.poll();
+        if let Some(m) = msg {
+            self.message = m;
+        }
+        if let Some(m) = reload {
+            self.reload_map(&m);
+        }
+        let name = self.proj.sample().selections.iter().find(|s| s.id == ed.sel).map(|s| s.name.clone()).unwrap_or_default();
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(format!("Editor: {name}")).open(&mut open).resizable(false).default_pos([360.0, 80.0]).show(ctx, |ui| {
+            ui.label(egui::RichText::new(&ed.note).weak());
+            ui.separator();
+            if let Some(i) = ed.picked.filter(|&i| i < ed.frames.len()) {
+                let f = &mut ed.frames[i];
+                let (r, c) = (f.id / 100_000, f.id % 100_000);
+                ui.horizontal(|ui| {
+                    ui.label(format!("frame r{r} c{c}: moved"));
+                    let a = ui.add(egui::DragValue::new(&mut f.off[0]).speed(0.25).fixed_decimals(1).suffix(" px"));
+                    let b = ui.add(egui::DragValue::new(&mut f.off[1]).speed(0.25).fixed_decimals(1).suffix(" px"));
+                    if a.changed() || b.changed() {
+                        ed.dirty = true;
+                    }
+                    if ui.button("Back").on_hover_text("this frame where MStitchX put it").clicked() {
+                        f.off = [0.0, 0.0];
+                        ed.dirty = true;
+                    }
+                });
+            } else {
+                ui.label(egui::RichText::new("click a frame to pick it").weak());
+            }
+            let moved = ed.frames.iter().filter(|f| f.off != [0.0, 0.0]).count();
+            ui.horizontal(|ui| {
+                ui.label(format!("{moved} of {} frames moved", ed.frames.len()));
+                if ui.add_enabled(moved > 0, egui::Button::new("All back")).clicked() {
+                    for f in ed.frames.iter_mut() {
+                        f.off = [0.0, 0.0];
+                    }
+                    ed.dirty = true;
+                }
+            });
+            ui.separator();
+            crate::overlay::controls(self, ui);
+            if let Some((xy, d)) = crate::overlay::nearest_cross(self.proj.sample(), self.center) {
+                ui.label(egui::RichText::new(format!("middle of the view: by cross ({}, {}), {d:.1} um from it", xy[0], xy[1])).weak());
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!ed.busy() && (ed.dirty || moved > 0), egui::Button::new("Save")).on_hover_text("the offsets kept beside the map; the map drawn again from the frames where they now are").clicked() {
+                    ed.save(&self.proj.scan.mstitchx);
+                }
+                if ui.button("Close").on_hover_text("back to the map (what is not saved is dropped)").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if open && !close {
+            self.editor = Some(ed);
+        }
+    }
+
     pub fn nudge(&mut self, id: u32, d: P2) {
         let base = self.proj.sample().base_sel().or(self.proj.sample().lattice_sel);
         let mut fix = None;
@@ -3069,6 +3168,7 @@ impl eframe::App for App {
         panels::run_corner(self, ui.ctx(), map_rect);
         panels::settings(self, ui.ctx());
         panels::queue(self, ui.ctx());
+        self.editor_window(ui.ctx());
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());

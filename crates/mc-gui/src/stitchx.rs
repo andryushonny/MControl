@@ -233,7 +233,7 @@ pub fn frame_path(stem: &Path) -> PathBuf {
     stem.with_extension("npy")
 }
 
-fn shell_words(s: &str) -> Vec<String> {
+pub fn shell_words(s: &str) -> Vec<String> {
     let mut out = vec![];
     let mut cur = String::new();
     let mut q = false;
