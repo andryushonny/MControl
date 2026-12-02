@@ -1449,15 +1449,19 @@ fn camera(app: &mut App, ui: &mut egui::Ui) {
             let re = ui.add_enabled(!app.auto_exposure, egui::Slider::new(&mut e, 0.05..=2000.0).logarithmic(true).max_decimals(2));
             ui.label("gain");
             let rg = ui.add(egui::Slider::new(&mut g, 1.0..=16.0).step_by(1.0).fixed_decimals(0));
-            if re.changed() || rg.changed() {
+            // only the operator's own touch is an edit: the slider re-rounding the camera's value (49.987 ->
+            // 49.99) changed it by itself on every frame, and each such change was sent: the exposure spam
+            let touched = |r: &egui::Response| r.dragged() || r.drag_stopped() || r.has_focus() || r.lost_focus() || r.clicked();
+            if (re.changed() && touched(&re)) || (rg.changed() && touched(&rg)) {
                 app.cam_edit = Some((e, g));
             }
-            let done = |r: &egui::Response| r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus());
+            let done = |r: &egui::Response| r.drag_stopped() || r.lost_focus() || r.clicked();
             if let Some((e, g)) = app.cam_edit {
                 if done(&re) || done(&rg) {
-                    if done(&re) {
+                    let sent = app.cam_sent.unwrap_or([f64::NAN, f64::NAN]);
+                    if done(&re) && !((e / sent[0] - 1.0).abs() < 0.002) {
                         app.link.send(json!({"cmd": "exposure", "ms": e}));
-                    } else {
+                    } else if done(&rg) && g.round() != sent[1] {
                         app.link.send(json!({"cmd": "gain", "value": g.round() as i64}));
                     }
                     // remembered for this objective: put on again later, it comes back by itself
@@ -1470,6 +1474,12 @@ fn camera(app: &mut App, ui: &mut egui::Ui) {
             }
             if ui.checkbox(&mut app.auto_exposure, "auto").on_hover_text("the camera sets the exposure itself (not while scanning)").changed() {
                 app.link.send(json!({"cmd": "auto_exposure", "on": app.auto_exposure}));
+            }
+            let running = app.ae_once.is_some();
+            if ui.add(egui::Button::new(if running { "Auto once..." } else { "Auto once" }).selected(running)).on_hover_text("MControl's own: the exposure set once, so the brightest 0.5 % of the view sits at 80 % of the range (nothing saturated); then it stays put. Use it before a scan, on a typical place").clicked() {
+                app.ae_once = if running { None } else { Some(crate::AeOnce::default()) };
+                app.auto_exposure = false;
+                app.link.send(json!({"cmd": "auto_exposure", "on": false}));
             }
         });
     })

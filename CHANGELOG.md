@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.2
+- The exposure spam is gone: the exposure slider re-rounding the camera's own value (49.987 -> 49.99) counted as a change on every frame and was sent each time. Only the operator's own touch is an edit now, and a value equal to the one last sent is not sent again.
+- **Auto once** beside the exposure: MControl's own auto exposure, run once (before a scan, on a typical place): the brightest 0.5 % of the view brought to 80 % of the range, nothing saturated, in a few steps; then it stays put and is kept for the objective.
+- examples/auto_exposure_once.py: the same from Python (mcontrol.Microscope), to write your own.
+
 ## 0.14.1
 - The camera gives 12-bit Bayer, packed (2 pixels in 3 bytes over its link): mc-server picks that output type when it opens the camera (else 12-bit in 16-bit words), unpacks each frame to 16-bit words (either packed layout, found from the picture itself) and sends it as bayer_rg12, 12 bits; the lossless link compresses the 4 empty bits away. The client reads it as 12 bits (previews, drafts, MStitchX scale by 12, not 16). 10-, 12- and 16-bit types are now named by the bits that carry data.
 

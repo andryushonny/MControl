@@ -265,6 +265,8 @@ pub struct App {
     /// camera settings being edited (exposure ms, gain); None: show what the camera has
     pub cam_edit: Option<(f64, f64)>,
     pub auto_exposure: bool,
+    /// MControl's own auto exposure, once (Auto once)
+    pub ae_once: Option<AeOnce>,
     /// the objective's remembered exposure was given to the camera on this connection
     pub cam_applied: bool,
     /// the exposure and gain last sent to the camera
@@ -460,6 +462,7 @@ impl App {
             queue_open: false,
             cam_edit: None,
             auto_exposure: false,
+            ae_once: None,
             cam_applied: false,
             cam_sent: None,
             editor: None,
@@ -569,6 +572,52 @@ impl App {
     }
 
     /// Give the camera the exposure and gain last used with the objective on the microscope.
+    /// One step of Auto once per new live frame taken at the exposure last asked for: the brightest 0.5 % of
+    /// the view (its brightest channel) brought to 80 % of the range; saturated: halved. Done when the change is
+    /// under 3 % (or after 10 steps): kept for this objective like a hand setting.
+    pub fn ae_step(&mut self) {
+        let Some(mut a) = self.ae_once.take() else { return };
+        let fr = self.link.state.lock().unwrap().live.as_ref().map(|l| (l.seq, l.exposure_ms, l.gain, l.rgb.clone(), l.moving));
+        let Some((seq, e, g, rgb, moving)) = fr else {
+            self.ae_once = Some(a);
+            return;
+        };
+        let fresh = seq > a.seq && !moving && a.asked.map_or(true, |x| (e / x - 1.0).abs() < 0.02);
+        if !fresh || a.at.elapsed().as_millis() < 150 {
+            self.ae_once = Some(a);
+            return;
+        }
+        let mut hist = [0u32; 256];
+        for p in rgb.px.chunks(3) {
+            hist[p[0].max(p[1]).max(p[2]) as usize] += 1;
+        }
+        let n: u32 = hist.iter().sum();
+        let mut acc = 0;
+        let mut p995 = 255.0;
+        for v in (0..256).rev() {
+            acc += hist[v];
+            if acc as f64 >= 0.005 * n as f64 {
+                p995 = v as f64;
+                break;
+            }
+        }
+        let next = if p995 >= 250.0 { e * 0.5 } else { e * 204.0 / p995.max(2.0) };
+        let next = next.clamp(0.05, 2000.0);
+        a.steps += 1;
+        if (next / e - 1.0).abs() < 0.03 || a.steps >= 10 {
+            self.proj.optics_mut().camera = Some([e, g.round()]);
+            self.cam_sent = Some([e, g.round()]);
+            self.changed();
+            self.message = format!("Auto once: exposure {e:.2} ms (brightest 0.5 % at {:.0} % of the range, {} steps)", p995 / 2.55, a.steps);
+            return;
+        }
+        self.link.send(serde_json::json!({"cmd": "exposure", "ms": next}));
+        a.asked = Some(next);
+        a.seq = seq;
+        a.at = std::time::Instant::now();
+        self.ae_once = Some(a);
+    }
+
     /// Only when it differs from what was last sent: the server keeps the camera's settings over a dropped
     /// connection (and puts them back itself), so a reconnect sends nothing again.
     pub fn apply_camera(&mut self) {
@@ -3169,6 +3218,7 @@ impl eframe::App for App {
         panels::settings(self, ui.ctx());
         panels::queue(self, ui.ctx());
         self.editor_window(ui.ctx());
+        self.ae_step();
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
@@ -3248,4 +3298,18 @@ fn smp_signed_lattice_differs(smp: &project::Sample) -> bool {
     }
     let Some(f) = t.lattice.as_ref() else { return true };
     geom::len(geom::sub(f.origin, l.origin)) > 1e-6 || geom::len(geom::sub(f.a, l.a)) > 1e-9 || geom::len(geom::sub(f.b, l.b)) > 1e-9
+}
+
+/// Auto once in progress: the live frame it last looked at, the exposure it asked for, when.
+pub struct AeOnce {
+    pub seq: u64,
+    pub asked: Option<f64>,
+    pub at: std::time::Instant,
+    pub steps: u32,
+}
+
+impl Default for AeOnce {
+    fn default() -> Self {
+        AeOnce { seq: 0, asked: None, at: std::time::Instant::now(), steps: 0 }
+    }
 }
