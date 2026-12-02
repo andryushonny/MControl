@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "mc-client"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "mc-proto",
  "serde_json",
@@ -1788,7 +1788,7 @@ dependencies = [
 
 [[package]]
 name = "mc-gui"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "chrono",
  "eframe",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "mc-proto"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "mc-server"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "ctrlc",
  "if-addrs",

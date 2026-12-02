@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.14.1
+- The camera gives 12-bit Bayer, packed (2 pixels in 3 bytes over its link): mc-server picks that output type when it opens the camera (else 12-bit in 16-bit words), unpacks each frame to 16-bit words (either packed layout, found from the picture itself) and sends it as bayer_rg12, 12 bits; the lossless link compresses the 4 empty bits away. The client reads it as 12 bits (previews, drafts, MStitchX scale by 12, not 16). 10-, 12- and 16-bit types are now named by the bits that carry data.
+
 ## 0.14.0
 - Quick scan is now **Draft scan** (Draft Stitch): an overview stitched by phase correlation only (MStitchX, on the card when there is one) as it is scanned, at its own overlap (Settings: Draft overlap, 25 %). Its frames are kept as grey 8-bit, one pixel per Bayer cell (8 times smaller than the sensor's 16-bit frames), its map in grey. Quality scans stay colour and neural.
 - The **editor** (Edit on a selection with a MStitchX map): the map shown as its frames; drag a frame onto the drawing's crosses (the arrows: one frame pixel, Shift ten), Shift + drag moves all of them together. Save keeps each frame's own offset in pixels beside the map (edits.json) and has MStitchX draw the map again from the frames where they now are.

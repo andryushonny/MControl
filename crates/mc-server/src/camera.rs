@@ -2,7 +2,7 @@
 //! and the guard keep working and the worker is started again. Frames come over the worker's stdout
 //! (same framing as the network), commands go to its stdin as JSON lines.
 
-use crate::mindvision::{format_name, Sdk};
+use crate::mindvision::{format_name, is_packed12, unpack12, Sdk};
 use mc_proto::clock::now_ns;
 use mc_proto::errors::{McError, McResult};
 use mc_proto::{read_msg, split_frame, write_frame, write_json, K_FRAME, K_JSON};
@@ -101,7 +101,10 @@ pub fn worker_main(args: &[String]) -> ! {
                 Dev::Mv(c) => c.grab(200, |h, px| {
                     let t_got = now_ns();
                     let (fmt, bits) = format_name(h.media_type);
-                    (t_got, h.width, h.height, fmt, bits, h.timestamp, h.exp_time_us as f64, h.analog_gain as f64, px.to_vec())
+                    // 12-bit packed from the camera: unpacked here to 16-bit words (the links after compress the
+                    // 4 empty bits away, lossless)
+                    let data = if is_packed12(h.media_type) { unpack12(px, h.width as usize, h.height as usize) } else { px.to_vec() };
+                    (t_got, h.width, h.height, fmt, bits, h.timestamp, h.exp_time_us as f64, h.analog_gain as f64, data)
                 }),
                 Dev::Sim(s) => Ok(sim_frame(s)),
             }
