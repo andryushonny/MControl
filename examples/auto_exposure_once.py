@@ -12,8 +12,9 @@ STEPS = 10
 
 def measure(frame):
     """the brightest 0.5 % of the frame, as a fraction of the range (12 bits: / 4095)"""
-    raw = frame.raw if hasattr(frame, "raw") else np.asarray(frame)
-    top = (1 << frame.bits) - 1 if hasattr(frame, "bits") else raw.max()
+    raw = frame.raw()
+    bits = int("".join(c for c in frame.fmt if c.isdigit()) or 8)   # bayer_rg12 -> 12
+    top = (1 << bits) - 1
     return float(np.percentile(raw, 99.5)) / top
 
 
