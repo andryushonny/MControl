@@ -171,6 +171,8 @@ pub struct Settings {
     pub average: usize,
     /// the substrate's lattice, chosen by the operator before the scan: "el56" (e-beam) or "opt30" (optical)
     pub lattice: Option<String>,
+    /// the room light of this session: "dark", "white" or "yellow"
+    pub ambient: Option<String>,
     /// the drawing for MStitch to find and name the crosses on the frames and solve every frame in the
     /// drawing's coordinates (reference/drawing.json)
     pub drawing: Option<DrawingRef>,
@@ -269,8 +271,9 @@ fn mstitch_command(s: &str) -> Result<std::process::Command, String> {
 fn run_mstitch(s: &Settings, rect: &Rect, map: &Path, job: &Mutex<Job>) -> Result<(), String> {
     use std::io::BufRead;
     let lattice = s.lattice.clone().ok_or("choose the substrate's lattice (e-beam or optical) before the scan")?;
+    let ambient = s.ambient.clone().ok_or("say what the room light is before the scan")?;
     let mut cmd = mstitch_command(&s.mstitch)?;
-    cmd.arg("scan").arg("--objective").arg(&s.optics.objective).arg("--lattice").arg(&lattice).arg("--region")
+    cmd.arg("scan").arg("--objective").arg(&s.optics.objective).arg("--ambient").arg(&ambient).arg("--lattice").arg(&lattice).arg("--region")
         .args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}"))).arg("--out").arg(map)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start MStitch ({}): {e}", s.mstitch))?;
@@ -343,9 +346,9 @@ pub struct GateItem {
 
 /// Asks MStitch whether a scan would be allowed (every calibration of the objective present and fresh, the
 /// lattice chosen, the focus plane covering the region), without moving anything.
-pub fn gate(mstitch: &str, objective: &str, lattice: Option<&str>, rect: &Rect, exposure_ms: Option<f64>, light: Option<i64>) -> Result<(bool, Vec<GateItem>), String> {
+pub fn gate(mstitch: &str, objective: &str, ambient: &str, lattice: Option<&str>, rect: &Rect, exposure_ms: Option<f64>, light: Option<i64>) -> Result<(bool, Vec<GateItem>), String> {
     let mut cmd = mstitch_command(mstitch)?;
-    cmd.args(["status", "--json", "--objective", objective, "--region"]).args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}")));
+    cmd.args(["status", "--json", "--objective", objective, "--ambient", ambient, "--region"]).args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}")));
     if let Some(l) = lattice {
         cmd.args(["--lattice", l]);
     }
@@ -375,15 +378,15 @@ pub struct CalRun {
     pub done: Option<Result<(), String>>,
 }
 
-pub fn calibrate(mstitch: &str, objective: &str, item: &str, lattice: Option<&str>, rect: &Rect) -> Arc<Mutex<CalRun>> {
+pub fn calibrate(mstitch: &str, objective: &str, item: &str, ambient: &str, lattice: Option<&str>, rect: &Rect) -> Arc<Mutex<CalRun>> {
     let st = Arc::new(Mutex::new(CalRun { item: item.into(), lines: vec![], done: None }));
     let s2 = st.clone();
-    let (m, o, it, l, r) = (mstitch.to_string(), objective.to_string(), item.to_string(), lattice.map(String::from), *rect);
+    let (m, o, it, l, r, amb) = (mstitch.to_string(), objective.to_string(), item.to_string(), lattice.map(String::from), *rect, ambient.to_string());
     std::thread::spawn(move || {
         use std::io::BufRead;
         let res = (|| -> Result<(), String> {
             let mut cmd = mstitch_command(&m)?;
-            cmd.args(["calibrate", &it.replace('_', "-"), "--objective", &o, "--region"]).args([r.x0, r.y0, r.x1, r.y1].map(|v| format!("{v:.3}")));
+            cmd.args(["calibrate", &it.replace('_', "-"), "--objective", &o, "--ambient", &amb, "--region"]).args([r.x0, r.y0, r.x1, r.y1].map(|v| format!("{v:.3}")));
             if let Some(l) = &l {
                 cmd.args(["--lattice", l]);
             }

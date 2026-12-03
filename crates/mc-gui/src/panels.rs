@@ -137,6 +137,8 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                         match crate::project::Project::open(&f) {
                             Ok(p) => {
                                 app.proj = p;
+                                // a new session: the room light is asked again
+                                app.ambient = None;
                                 app.forget_maps();
                                 app.thumbs.clear();
                                 app.queue = app.proj.queue.clone();

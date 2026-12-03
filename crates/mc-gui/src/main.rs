@@ -154,6 +154,9 @@ pub struct ExportState {
 }
 
 pub struct App {
+    /// the room light in this session ("dark", "white", "yellow"), asked at every opening of a project (not
+    /// saved): MStitch keeps dark, flat and exposure per room light and uses this session's ones
+    pub ambient: Option<String>,
     /// Scan pressed: the lattice chooser (a selection waiting for it), the gate's answer, calibrations running
     pub lattice_ask: Option<u32>,
     pub gate_view: Option<(u32, Vec<scan::GateItem>)>,
@@ -476,6 +479,7 @@ impl App {
             keys: keys::Keys::load(stored("keys")),
             keys_open: false,
             hand_key: String::new(),
+            ambient: None,
             lattice_ask: None,
             gate_view: None,
             cal_runs: vec![],
@@ -1927,6 +1931,7 @@ impl App {
             design: self.design_for(sel),
             average: self.proj.scan.average_frames.max(1),
             lattice: self.proj.sample().substrate_lattice.clone(),
+            ambient: self.ambient.clone(),
             drawing: self.drawing_for(sel),
         }
     }
@@ -2471,6 +2476,10 @@ impl App {
     /// objective present and fresh, the focus plane over the region); only then into the queue.
     pub fn request_scan(&mut self, id: u32) {
         let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { return };
+        let Some(ambient) = self.ambient.clone() else {
+            self.message = "say what the room light is first (the window over the map)".into();
+            return;
+        };
         let Some(lattice) = self.proj.sample().substrate_lattice.clone() else {
             self.lattice_ask = Some(id);
             return;
@@ -2480,7 +2489,7 @@ impl App {
             (s.telemetry["camera"]["info"]["exposure_ms"].as_f64(), s.telemetry["stage"]["light"].as_i64())
         };
         let objective = self.proj.optics_of(&sel).objective.clone();
-        match scan::gate(&self.proj.scan.mstitch, &objective, Some(&lattice), &sel.rect, exp, light) {
+        match scan::gate(&self.proj.scan.mstitch, &objective, &ambient, Some(&lattice), &sel.rect, exp, light) {
             Ok((true, items)) => {
                 let warn: Vec<String> = items.iter().filter(|i| i.warn).map(|i| format!("{}: {}", i.item, i.msg)).collect();
                 if !warn.is_empty() {
@@ -2498,6 +2507,26 @@ impl App {
 
     /// The lattice chooser and the gate's list (with a button per missing calibration).
     pub fn gate_windows(&mut self, ctx: &egui::Context) {
+        if self.ambient.is_none() {
+            let mut chosen: Option<&str> = None;
+            egui::Window::new("Room light now").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label("What is the light in the room for this session? The dark frames, the flat and the exposure of this light are used for the scans (and made for it, when missing).");
+                ui.add_space(6.0);
+                if ui.button("Dark").clicked() {
+                    chosen = Some("dark");
+                }
+                if ui.button("White light").clicked() {
+                    chosen = Some("white");
+                }
+                if ui.button("Yellow light (clean zone)").clicked() {
+                    chosen = Some("yellow");
+                }
+            });
+            if let Some(a) = chosen {
+                self.ambient = Some(a.to_string());
+                self.act("room light", json!({"ambient": a}));
+            }
+        }
         if let Some(id) = self.lattice_ask {
             let mut open = true;
             let mut chosen: Option<&str> = None;
@@ -2558,7 +2587,8 @@ impl App {
                 } else {
                     let objective = self.proj.optics_of(&sel).objective.clone();
                     let lat = self.proj.sample().substrate_lattice.clone();
-                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, lat.as_deref(), &sel.rect));
+                    let amb = self.ambient.clone().unwrap_or_default();
+                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, &amb, lat.as_deref(), &sel.rect));
                 }
             }
             if !open {
