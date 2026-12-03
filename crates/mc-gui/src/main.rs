@@ -161,6 +161,9 @@ pub struct App {
     pub lattice_ask: Option<u32>,
     pub gate_view: Option<(u32, Vec<scan::GateItem>)>,
     pub cal_runs: Vec<Arc<Mutex<scan::CalRun>>>,
+    /// the MStitch calibration window (objective on the microscope now): its last status list
+    pub mcal_open: bool,
+    pub mcal_status: Option<(String, Result<Vec<scan::GateItem>, String>)>,
     pub link: Arc<Link>,
     pub proj: Project,
     pub dirty: bool,
@@ -483,6 +486,8 @@ impl App {
             lattice_ask: None,
             gate_view: None,
             cal_runs: vec![],
+            mcal_open: false,
+            mcal_status: None,
             mstitch_setup: None,
             mstitch_note: String::new(),
             link_name: name.clone(),
@@ -2489,7 +2494,7 @@ impl App {
             (s.telemetry["camera"]["info"]["exposure_ms"].as_f64(), s.telemetry["stage"]["light"].as_i64())
         };
         let objective = self.proj.optics_of(&sel).objective.clone();
-        match scan::gate(&self.proj.scan.mstitch, &objective, &ambient, Some(&lattice), &sel.rect, exp, light) {
+        match scan::gate(&self.proj.scan.mstitch, &objective, &ambient, Some(&lattice), Some(&sel.rect), exp, light) {
             Ok((true, items)) => {
                 let warn: Vec<String> = items.iter().filter(|i| i.warn).map(|i| format!("{}: {}", i.item, i.msg)).collect();
                 if !warn.is_empty() {
@@ -2567,14 +2572,29 @@ impl App {
                         ui.end_row();
                     }
                 });
+                if ui.button("Open the calibration window (All)").clicked() {
+                    self.mcal_open = true;
+                    self.mcal_status = None;
+                }
                 for c in &self.cal_runs {
-                    let c = c.lock().unwrap();
+                    let mut c = c.lock().unwrap();
                     let state = match &c.done {
-                        None => "running".to_string(),
+                        None => format!("running {}", c.step),
                         Some(Ok(())) => "done".to_string(),
                         Some(Err(e)) => format!("FAILED: {e}"),
                     };
                     ui.label(format!("{}: {state}  {}", c.item, c.lines.last().cloned().unwrap_or_default()));
+                    if let Some(q) = c.ask.clone() {
+                        ui.label(egui::RichText::new(q).color(egui::Color32::from_rgb(240, 200, 90)));
+                        ui.horizontal(|ui| {
+                            if ui.button("Done, continue").clicked() {
+                                c.answer(true);
+                            }
+                            if ui.button("Stop").clicked() {
+                                c.answer(false);
+                            }
+                        });
+                    }
                 }
                 if ui.button("Check again").clicked() {
                     run = Some("__check".into());
@@ -2588,12 +2608,137 @@ impl App {
                     let objective = self.proj.optics_of(&sel).objective.clone();
                     let lat = self.proj.sample().substrate_lattice.clone();
                     let amb = self.ambient.clone().unwrap_or_default();
-                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, &amb, lat.as_deref(), &sel.rect));
+                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, &amb, lat.as_deref(), Some(&sel.rect)));
                 }
             }
             if !open {
                 self.gate_view = None;
             }
+        }
+    }
+
+    /// MStitch's calibrations of the objective on the microscope: every item with its state, a Calibrate button
+    /// each, and All (every missing one in order; the operator only does what each step asks: the stage on the
+    /// substrate, on the crosses, a rough focus). Kept on this PC for every project.
+    pub fn mstitch_calibration_window(&mut self, ctx: &egui::Context) {
+        if !self.mcal_open {
+            return;
+        }
+        let objective = self.proj.optics().objective.clone();
+        let ambient = self.ambient.clone();
+        let lattice = self.proj.sample().substrate_lattice.clone();
+        let refresh = self.mcal_status.as_ref().is_none_or(|(o, _)| o != &objective);
+        let running = self.cal_runs.iter().any(|c| c.lock().unwrap().done.is_none());
+        if refresh && !running {
+            if let Some(a) = &ambient {
+                let (exp, light) = {
+                    let s = self.link.state.lock().unwrap();
+                    (s.telemetry["camera"]["info"]["exposure_ms"].as_f64(), s.telemetry["stage"]["light"].as_i64())
+                };
+                let r = scan::gate(&self.proj.scan.mstitch, &objective, a, lattice.as_deref(), None, exp, light).map(|(_, items)| items);
+                self.mcal_status = Some((objective.clone(), r));
+            }
+        }
+        let mut open = true;
+        let mut run: Option<String> = None;
+        let mut answer: Option<(usize, bool)> = None;
+        let mut set_lattice: Option<&str> = None;
+        let mut recheck = false;
+        egui::Window::new(format!("MStitch calibration: {objective}")).open(&mut open).default_width(620.0).show(ctx, |ui| {
+            let Some(a) = &ambient else {
+                ui.label("Say what the room light is first.");
+                return;
+            };
+            ui.label(format!("Room light: {a}. Kept on this computer for every project; dark, flat and exposure per room light."));
+            ui.horizontal(|ui| {
+                ui.label("Substrate lattice:");
+                if ui.selectable_label(lattice.as_deref() == Some("el56"), "e-beam el56 (90 um)").clicked() {
+                    set_lattice = Some("el56");
+                }
+                if ui.selectable_label(lattice.as_deref() == Some("opt30"), "optical opt30 (200 um)").clicked() {
+                    set_lattice = Some("opt30");
+                }
+            });
+            ui.separator();
+            match self.mcal_status.as_ref().map(|x| &x.1) {
+                Some(Ok(items)) => {
+                    egui::Grid::new("mcal").striped(true).show(ui, |ui| {
+                        for it in items.iter().filter(|i| i.item != "lattice" && i.item != "ambient") {
+                            let col = if !it.ok { egui::Color32::from_rgb(230, 90, 80) } else if it.warn { egui::Color32::from_rgb(230, 180, 60) } else { egui::Color32::from_rgb(110, 200, 110) };
+                            ui.label(egui::RichText::new(if !it.ok { "MISSING" } else if it.warn { "WEAK" } else { "OK" }).color(col));
+                            ui.label(&it.item);
+                            ui.label(egui::RichText::new(&it.msg).small());
+                            let can = !matches!(it.item.as_str(), "focus" | "focus_plane");
+                            if can && ui.add_enabled(!running, egui::Button::new("Calibrate")).clicked() {
+                                run = Some(it.item.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.label(format!("MStitch: {e}"));
+                }
+                None => {
+                    ui.label("asking MStitch...");
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!running, egui::Button::new("All")).on_hover_text("every missing calibration of this objective in order; you only do what each step asks").clicked() {
+                    run = Some("all".into());
+                }
+                if ui.add_enabled(!running, egui::Button::new("Check again")).clicked() {
+                    recheck = true;
+                }
+            });
+            for (k, c) in self.cal_runs.iter().enumerate() {
+                let c = c.lock().unwrap();
+                ui.separator();
+                let state = match &c.done {
+                    None => format!("running {}", c.step),
+                    Some(Ok(())) => "done".to_string(),
+                    Some(Err(e)) => format!("FAILED: {e}"),
+                };
+                ui.label(egui::RichText::new(format!("{}: {state}", c.item)).strong());
+                for l in c.lines.iter().rev().take(4).rev() {
+                    ui.label(egui::RichText::new(l).small());
+                }
+                if let Some(q) = &c.ask {
+                    ui.label(egui::RichText::new(q).color(egui::Color32::from_rgb(240, 200, 90)));
+                    ui.horizontal(|ui| {
+                        if ui.button("Done, continue").clicked() {
+                            answer = Some((k, true));
+                        }
+                        if ui.button("Stop").clicked() {
+                            answer = Some((k, false));
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(l) = set_lattice {
+            self.proj.sample_mut().substrate_lattice = Some(l.to_string());
+            self.changed();
+            recheck = true;
+        }
+        if let Some((k, yes)) = answer {
+            if let Some(c) = self.cal_runs.get(k) {
+                c.lock().unwrap().answer(yes);
+            }
+        }
+        if let (Some(item), Some(a)) = (run, ambient.as_ref()) {
+            self.cal_runs.retain(|c| c.lock().unwrap().done.is_none());
+            self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, a, lattice.as_deref(), None));
+        }
+        // a run just finished: the list again
+        if self.cal_runs.iter().any(|c| c.lock().unwrap().done.is_some()) && !running {
+            recheck |= self.mcal_status.as_ref().is_some_and(|_| true) && self.frame_no % 60 == 0;
+        }
+        if recheck {
+            self.mcal_status = None;
+        }
+        if !open {
+            self.mcal_open = false;
         }
     }
 
@@ -3139,6 +3284,7 @@ impl eframe::App for App {
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
         self.gate_windows(ui.ctx());
+        self.mstitch_calibration_window(ui.ctx());
         panels::goto_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
         panels::scan_picker(self, ui.ctx());

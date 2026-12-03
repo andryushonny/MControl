@@ -126,6 +126,10 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Calibration").on_hover_text("MStitch's calibrations of the objective on the microscope (All: every missing one in order); kept on this PC for every project").clicked() {
+                    app.mcal_open = !app.mcal_open;
+                    app.mcal_status = None;
+                }
                 if ui.button("Settings").clicked() {
                     app.settings_open = !app.settings_open;
                 }

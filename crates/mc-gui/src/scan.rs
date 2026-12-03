@@ -275,6 +275,8 @@ fn run_mstitch(s: &Settings, rect: &Rect, map: &Path, job: &Mutex<Job>) -> Resul
     let mut cmd = mstitch_command(&s.mstitch)?;
     cmd.arg("scan").arg("--objective").arg(&s.optics.objective).arg("--ambient").arg(&ambient).arg("--lattice").arg(&lattice).arg("--region")
         .args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}"))).arg("--out").arg(map)
+        // the operator's focus points of this objective on this sample: MStitch's focus plane
+        .arg("--focus-points").args(s.focus.marks.iter().flat_map(|p| p.iter().map(|v| format!("{v:.3}"))))
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start MStitch ({}): {e}", s.mstitch))?;
     let out = child.stdout.take().ok_or("no output from MStitch")?;
@@ -346,9 +348,12 @@ pub struct GateItem {
 
 /// Asks MStitch whether a scan would be allowed (every calibration of the objective present and fresh, the
 /// lattice chosen, the focus plane covering the region), without moving anything.
-pub fn gate(mstitch: &str, objective: &str, ambient: &str, lattice: Option<&str>, rect: &Rect, exposure_ms: Option<f64>, light: Option<i64>) -> Result<(bool, Vec<GateItem>), String> {
+pub fn gate(mstitch: &str, objective: &str, ambient: &str, lattice: Option<&str>, rect: Option<&Rect>, exposure_ms: Option<f64>, light: Option<i64>) -> Result<(bool, Vec<GateItem>), String> {
     let mut cmd = mstitch_command(mstitch)?;
-    cmd.args(["status", "--json", "--objective", objective, "--ambient", ambient, "--region"]).args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}")));
+    cmd.args(["status", "--json", "--objective", objective, "--ambient", ambient]);
+    if let Some(rect) = rect {
+        cmd.arg("--region").args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}")));
+    }
     if let Some(l) = lattice {
         cmd.args(["--lattice", l]);
     }
@@ -375,32 +380,64 @@ pub fn gate(mstitch: &str, objective: &str, ambient: &str, lattice: Option<&str>
 pub struct CalRun {
     pub item: String,
     pub lines: Vec<String>,
+    /// MStitch waits for the operator: what to do (put the stage there, focus...), answered by `answer`
+    pub ask: Option<String>,
+    /// the step running now of a sequence ("3/10: distortion")
+    pub step: String,
     pub done: Option<Result<(), String>>,
+    stdin: Option<std::process::ChildStdin>,
 }
 
-pub fn calibrate(mstitch: &str, objective: &str, item: &str, ambient: &str, lattice: Option<&str>, rect: &Rect) -> Arc<Mutex<CalRun>> {
-    let st = Arc::new(Mutex::new(CalRun { item: item.into(), lines: vec![], done: None }));
+impl CalRun {
+    pub fn answer(&mut self, go_on: bool) {
+        use std::io::Write;
+        if let Some(w) = self.stdin.as_mut() {
+            let _ = w.write_all(if go_on { b"y\n" } else { b"n\n" });
+            let _ = w.flush();
+        }
+        self.ask = None;
+    }
+}
+
+/// A calibration run by MStitch on the microscope (`mstitch calibrate ITEM`, ITEM "all" for every missing one in
+/// order). MStitch keeps it on this PC (not in the project): one calibration serves every project. Its questions
+/// to the operator come as events and are answered through its stdin.
+pub fn calibrate(mstitch: &str, objective: &str, item: &str, ambient: &str, lattice: Option<&str>, rect: Option<&Rect>) -> Arc<Mutex<CalRun>> {
+    let st = Arc::new(Mutex::new(CalRun { item: item.into(), lines: vec![], ask: None, step: String::new(), done: None, stdin: None }));
     let s2 = st.clone();
-    let (m, o, it, l, r, amb) = (mstitch.to_string(), objective.to_string(), item.to_string(), lattice.map(String::from), *rect, ambient.to_string());
+    let (m, o, it, l, r, amb) = (mstitch.to_string(), objective.to_string(), item.to_string(), lattice.map(String::from), rect.copied(), ambient.to_string());
     std::thread::spawn(move || {
         use std::io::BufRead;
         let res = (|| -> Result<(), String> {
             let mut cmd = mstitch_command(&m)?;
-            cmd.args(["calibrate", &it.replace('_', "-"), "--objective", &o, "--ambient", &amb, "--region"]).args([r.x0, r.y0, r.x1, r.y1].map(|v| format!("{v:.3}")));
+            cmd.args(["calibrate", &it.replace('_', "-"), "--objective", &o, "--ambient", &amb, "--ask", "stdin"]);
+            if let Some(r) = r {
+                cmd.arg("--region").args([r.x0, r.y0, r.x1, r.y1].map(|v| format!("{v:.3}")));
+            }
             if let Some(l) = &l {
                 cmd.args(["--lattice", l]);
             }
-            cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
             let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+            s2.lock().unwrap().stdin = child.stdin.take();
             let out = child.stdout.take().ok_or("no output")?;
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                let msg = serde_json::from_str::<Value>(&line).ok().and_then(|v| v["msg"].as_str().map(String::from)).unwrap_or(line);
-                s2.lock().unwrap().lines.push(msg);
+                let v = serde_json::from_str::<Value>(&line).ok();
+                let msg = v.as_ref().and_then(|v| v["msg"].as_str().map(String::from)).unwrap_or(line.clone());
+                let mut c = s2.lock().unwrap();
+                match v.as_ref().and_then(|v| v["event"].as_str()) {
+                    Some("ask") => c.ask = Some(msg.clone()),
+                    Some("step") => c.step = msg.clone(),
+                    _ => {}
+                }
+                c.lines.push(msg);
             }
             let ok = child.wait().map_err(|e| e.to_string())?.success();
             if ok { Ok(()) } else { Err(s2.lock().unwrap().lines.last().cloned().unwrap_or_else(|| "failed".into())) }
         })();
-        s2.lock().unwrap().done = Some(res);
+        let mut c = s2.lock().unwrap();
+        c.ask = None;
+        c.done = Some(res);
     });
     st
 }
