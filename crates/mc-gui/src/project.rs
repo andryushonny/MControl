@@ -201,6 +201,10 @@ pub struct Sample {
     /// sample), found by comparing the map with the drawing (its numbers are not symmetric); None: not known
     #[serde(default)]
     pub hand: Option<f64>,
+    /// the substrate's lattice, chosen by the operator from a list before the first scan: "el56" (e-beam,
+    /// 90 um) or "opt30" (optical, 200 um); MStitch refuses to scan without it
+    #[serde(default)]
+    pub substrate_lattice: Option<String>,
 }
 
 impl Sample {
@@ -240,7 +244,7 @@ impl Sample {
     }
 
     pub fn new(name: &str) -> Sample {
-        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, overlay: Overlay::default(), lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), focus_marks: Default::default() }
+        Sample { name: name.into(), selections: vec![], crosses: vec![], lattice: None, overlay: Overlay::default(), lattice_sel: None, design: None, auto_marks: vec![], auto_for: vec![], turn_deg: 0.0, hand: None, comment: String::new(), focus_marks: Default::default(), substrate_lattice: None }
     }
 
     /// The box around all selections.
@@ -392,22 +396,6 @@ pub struct ScanSettings {
     /// settings brought to precise stitching once (0.9: overlap, settling, averaging)
     #[serde(default)]
     pub precise_v: u32,
-    /// which stitcher: "mstitch" (after the scan) or "mstitchx" (live, while the stage moves: a snake on the
-    /// motor's steps, every frame matched with its neighbours as it comes)
-    #[serde(default = "mstitch_name")]
-    pub stitcher: String,
-    #[serde(default = "mstitchx_cmd")]
-    pub mstitchx: String,
-    /// MStitchX's matcher: "neural" (XFeat + LighterGlue on the graphics card, keypoint tracks), "pc-gpu"
-    /// (phase correlation on the card), "pc" (phase correlation on the CPU)
-    #[serde(default = "neural")]
-    pub x_matcher: String,
-    /// MStitchX settings brought up to date once (1: the neural matcher by default)
-    #[serde(default)]
-    pub x_v: u32,
-    /// the snake's step along a row, motor steps (1: 5.6 um)
-    #[serde(default = "one")]
-    pub x_col_steps: usize,
     /// blurred: less sharp than this part of the last sharp frames
     #[serde(default = "focus_drop")]
     pub focus_drop: f64,
@@ -441,7 +429,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1, stitcher: mstitch_name(), mstitchx: mstitchx_cmd(), x_matcher: neural(), x_v: 4, x_col_steps: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
     }
 }
 
@@ -560,29 +548,6 @@ impl Project {
             p.scan.average_frames = p.scan.average_frames.max(4);
             p.scan.precise_v = 1;
         }
-        // MStitchX 0.2: the neural matcher on the graphics card is the default (0.10's choices map onto it)
-        if p.scan.x_v < 1 {
-            if matches!(p.scan.x_matcher.as_str(), "pc" | "xfeat" | "xfeat*") {
-                p.scan.x_matcher = neural();
-            }
-            p.scan.x_v = 1;
-        }
-        // 0.13: frames stitched live by MStitchX during the scan (each new frame to its neighbours at once)
-        if p.scan.x_v < 2 {
-            p.scan.stitcher = "mstitchx".into();
-            p.scan.x_v = 2;
-        }
-        // 0.13.2: half the frame overlapping, both axes, every mode (the snake's frames were one motor step apart)
-        if p.scan.x_v < 3 {
-            p.scan.overlap_quick = 0.5;
-            p.scan.overlap_quality = 0.5;
-            p.scan.x_v = 3;
-        }
-        // 0.14: Draft Stitch (phase correlation, an overview) at its own overlap, a quarter of the frame
-        if p.scan.x_v < 4 {
-            p.scan.overlap_quick = 0.25;
-            p.scan.x_v = 4;
-        }
         // 0.13.1: the regions MStitchX asked for again were made into "<name> reshoot" selections; the scan now
         // takes such frames again itself. Those never scanned go (with their place in the queue); scanned ones stay
         let mut gone: Vec<u32> = vec![];
@@ -699,17 +664,6 @@ impl Design {
     }
 }
 
-fn mstitch_name() -> String {
-    "mstitchx".into()
-}
-
-fn mstitchx_cmd() -> String {
-    "python -m mstitchx".into()
-}
-
-fn neural() -> String {
-    "neural".into()
-}
 
 fn average_frames() -> usize {
     4

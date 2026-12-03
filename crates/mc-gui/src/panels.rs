@@ -225,8 +225,8 @@ pub fn job_rows(app: &App) -> Vec<JobRow> {
         match &j.phase {
             crate::scan::Phase::Scanning => {
                 let left = (j.total - j.done) as f64 * app.sec_per_frame;
-                // the live stitch beside the scan (MStitchX)
-                let live = j.x_status.as_ref().map(|x| format!("; stitched {} (pairs {}, {} behind)", x["frames"].as_u64().unwrap_or(0), x["pairs_ok"].as_u64().unwrap_or(0), x["behind"].as_u64().unwrap_or(0))).unwrap_or_default();
+                // MStitch's latest word (passes, reshoots, quality) beside the progress
+                let live = j.log.last().map(|l| format!("; {}", l.chars().take(90).collect::<String>())).unwrap_or_default();
                 out.push(JobRow {
                     label: format!("{} scan {}", j.mode.label(), name(j.selection)),
                     frac: j.done as f32 / j.total.max(1) as f32,
@@ -237,32 +237,9 @@ pub fn job_rows(app: &App) -> Vec<JobRow> {
             }
             crate::scan::Phase::Stitching => {
                 let label = format!("stitch {}", name(j.selection));
-                if let Some(x) = j.x_status.as_ref() {
-                    let stage = x["stage"].as_str().unwrap_or("frames");
-                    let n = x["frames"].as_u64().unwrap_or(0) as usize;
-                    let total = j.total.max(n).max(1);
-                    let (frac, numbers, detail) = match stage {
-                        "waiting" => (0.0, format!("0/{total}"), "waits for a place on the graphics card (two stitches at once)".to_string()),
-                        "frames" => {
-                            let left = if n > 5 { (total - n) as f64 * t / n as f64 } else { f64::NAN };
-                            let left = if left.is_finite() { format!("  {}", mmss(left)) } else { String::new() };
-                            let d = format!(
-                                "frames: {:.2} s each, pairs {}, islands {}, behind {}, flagged {}, {}@{}",
-                                x["s_per_frame"].as_f64().unwrap_or(f64::NAN), x["pairs_ok"].as_u64().unwrap_or(0), x["islands"].as_u64().map(|v| v.to_string()).unwrap_or("-".into()),
-                                x["behind"].as_u64().unwrap_or(0), x["flags"].as_u64().unwrap_or(0), x["matcher"].as_str().unwrap_or("?"), x["device"].as_str().unwrap_or("?"),
-                            );
-                            (0.9 * n as f32 / total as f32, format!("{n}/{total}{left}"), d)
-                        }
-                        "solving" => (0.9, format!("{total}/{total}  {}", mmss(t)), "solving all frames together".to_string()),
-                        "map" => (0.93, format!("{total}/{total}  {}", mmss(t)), "drawing the map".to_string()),
-                        "explain" => (0.97, format!("{total}/{total}  {}", mmss(t)), "pictures of the worst pairs".to_string()),
-                        s => (0.0, format!("{total}  {}", mmss(t)), s.to_string()),
-                    };
-                    out.push(JobRow { label, frac, numbers, detail, paused: false });
-                } else {
-                    let expect = (j.done.max(1) as f64 * app.stitch_per_frame).max(1.0);
-                    out.push(JobRow { label, frac: (t / expect).min(0.95) as f32, numbers: mmss(t), detail: "MStitch (after the scan)".into(), paused: false });
-                }
+                let expect = (j.done.max(1) as f64 * app.stitch_per_frame).max(1.0);
+                let last = j.log.last().cloned().unwrap_or_default();
+                out.push(JobRow { label, frac: (t / expect).min(0.95) as f32, numbers: mmss(t), detail: format!("MStitch: {}", last.chars().take(90).collect::<String>()), paused: false });
             }
             _ => {}
         }
@@ -341,9 +318,6 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                 let nh = app.frames_for(&sel_now, Mode::Quality);
                 let objectives: Vec<String> = app.proj.objectives.iter().map(|o| o.objective.clone()).collect();
                 let nudging = app.nudging;
-                // the Draft editor: the shown map as its frames, each moved by hand onto the drawing
-                let editable = sel_now.best_scan().and_then(|b| b.map.as_ref()).is_some_and(|m| app.proj.path(m).join("mstitchx_poses.json").exists());
-                let editing = app.editor.as_ref().is_some_and(|e| e.sel == sid);
                 let tags = app.proj.tags.clone();
                 let focused = app.focus == Some(app.proj.sample().selections[k].id);
                 let mut changed = false;
@@ -477,9 +451,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                             changed = true;
                         }
                         let col = |n: usize, max: usize| if n > max { Color32::from_rgb(240, 90, 70) } else { Color32::GRAY };
-                        ui.label(RichText::new(format!("{nq}")).size(11.0).color(col(nq, crate::scan::QUICK_MAX)))
-                            .on_hover_text(format!("frames of a Draft scan (at most {})", crate::scan::QUICK_MAX));
-                        ui.label(RichText::new("/").size(11.0).weak());
+                        let _ = nq;
                         ui.label(RichText::new(format!("{nh} frames")).size(11.0).color(col(nh, crate::scan::QUALITY_MAX)))
                             .on_hover_text(format!("frames of a quality scan (at most {})", crate::scan::QUALITY_MAX));
                     });
@@ -490,11 +462,8 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     let why = |n: usize, max: usize| format!("{n} frames, at most {max}: make the selection smaller or use a weaker objective");
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        if ui.add_enabled(nq <= crate::scan::QUICK_MAX, egui::Button::new("Draft scan")).on_hover_text("into the queue: an overview, stitched by phase correlation as it is scanned, kept in grey; then Edit to fit its frames to the drawing").on_disabled_hover_text(why(nq, crate::scan::QUICK_MAX)).clicked() {
-                            action = Some((k, "quick"));
-                        }
-                        if ui.add_enabled(nh <= crate::scan::QUALITY_MAX, egui::Button::new("Quality scan")).on_hover_text("into the queue: several rounds, the best kept").on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
-                            action = Some((k, "quality"));
+                        if ui.add_enabled(nh <= crate::scan::QUALITY_MAX, egui::Button::new("Scan")).on_hover_text("MStitch checks every calibration of the objective first (refused if any is missing or stale), then scans in passes until the stitch is stable and meets its limits, or says it failed").on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
+                            action = Some((k, "scan"));
                         }
                     });
                     ui.horizontal(|ui| {
@@ -508,9 +477,6 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                         let moving = nudging == Some(s.id);
                         if ui.add(egui::Button::new("Move").selected(moving)).on_hover_text("fine adjustment by hand: drag the map with the left button, or the arrows (1 px, Shift 10 px); Enter: done. It then stays where you put it").clicked() {
                             action = Some((k, "nudge"));
-                        }
-                        if ui.add_enabled(editable, egui::Button::new("Edit").selected(editing)).on_hover_text("the editor: its frames, each dragged onto the drawing's crosses (Shift: all together), the drawing turned in 0.1 degree steps; Save draws the map again").on_disabled_hover_text("a map stitched by MStitchX (a Draft scan) is edited").clicked() {
-                            action = Some((k, "edit"));
                         }
                         if crate::icons::button(ui, crate::icons::Icon::Note, "", Color32::from_rgb(220, 210, 150)).on_hover_text("notes on this area (into the lab journal)").clicked() {
                             action = Some((k, "notes"));
@@ -558,15 +524,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
             let id = app.proj.sample().selections[k].id;
             let rect = app.proj.sample().selections[k].rect;
             match what {
-                "quick" => app.enqueue(id, Mode::Quick),
-                "quality" => app.enqueue(id, Mode::Quality),
-                "edit" => {
-                    if app.editor.as_ref().is_some_and(|e| e.sel == id) {
-                        app.editor = None;
-                    } else {
-                        app.open_editor(id);
-                    }
-                }
+                "scan" => app.request_scan(id),
                 "up" if k > 0 => app.proj.sample_mut().selections.swap(k, k - 1),
                 "down" if k + 1 < app.proj.sample().selections.len() => app.proj.sample_mut().selections.swap(k, k + 1),
                 "go" => {
@@ -866,32 +824,9 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 });
             });
             ui.end_row();
-            ui.label("Draft overlap");
-            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quick, 0.05..=0.7)).on_hover_text("of neighbouring frames in a Draft scan: an overview by phase correlation, a quarter (0.25) is plenty").changed();
+            ui.label("Overlap");
+            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.15..=0.6)).on_hover_text("of neighbouring frames in a scan").changed();
             ui.end_row();
-            ui.label("Quality overlap");
-            changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.05..=0.7)).on_hover_text("of neighbouring frames in a Quality scan. Half the field (0.5): every place in two frames each way, crosses in many").changed();
-            ui.end_row();
-            ui.label("Stitcher");
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut app.proj.scan.stitcher, "mstitch".to_string(), "MStitch").on_hover_text("after the scan: the frames of a grid, crosses on the drawing").changed();
-                changed |= ui.selectable_value(&mut app.proj.scan.stitcher, "mstitchx".to_string(), "MStitchX").on_hover_text("live, while the stage moves: a snake on the motor's own steps (rows X+ and X-), every frame matched with its neighbours as it comes; it asks for regions again where it could not place a frame (they go to the queue)").changed();
-            });
-            ui.end_row();
-            if app.proj.scan.stitcher == "mstitchx" {
-                ui.label("MStitchX matcher");
-                ui.horizontal(|ui| {
-                    for (k, t, h) in [("neural", "Neural (GPU)", "XFeat + LighterGlue find every pair on the graphics card, all partners of a frame at once; the sub-pixel measurement batched there too; keypoints tracked through time join the solve"),
-                                      ("pc-gpu", "Phase correlation (GPU)", "classical, batched on the graphics card"),
-                                      ("pc", "Phase correlation (CPU)", "classical, no torch needed")] {
-                        changed |= ui.selectable_value(&mut app.proj.scan.x_matcher, k.to_string(), t).on_hover_text(h).changed();
-                    }
-                });
-                ui.end_row();
-                ui.label("MStitchX command");
-                changed |= ui.text_edit_singleline(&mut app.proj.scan.mstitchx).on_hover_text("run as: <command> serve").changed();
-                ui.end_row();
-            }
             ui.label("Frames averaged");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.average_frames, 1..=16)).on_hover_text("at every place, the noise down by the square root: the faint texture of bare substrate starts to match. Each one more exposure").changed();
             ui.end_row();

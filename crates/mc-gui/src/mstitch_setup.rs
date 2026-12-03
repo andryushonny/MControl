@@ -154,68 +154,15 @@ fn install(st: &Arc<Mutex<State>>, want: &str, wheel: Option<String>) -> Result<
     }
     st.lock().unwrap().stage = format!("MStitch: installing {want}");
     let spec = match wheel {
-        Some(u) => format!("mstitch[cuda] @ {u}"),
-        None => format!("mstitch[cuda] @ git+https://github.com/{REPO}"), // no wheel: built here (needs a compiler)
+        Some(u) => format!("mstitch[cuda,mcontrol] @ {u}"),
+        // MStitch 2 is pure Python (CuPy on the card): installed straight from its repository
+        None => format!("mstitch[cuda,mcontrol] @ git+https://github.com/{REPO}"),
     };
     // matplotlib and reportlab too: the lab journal is drawn and set with them
     let out = command(&uv).args(["pip", "install", "--upgrade", "--python", &py.display().to_string(), &spec, "matplotlib", "reportlab"]).env("UV_PYTHON_INSTALL_DIR", &env_dir).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("uv pip install: {}", err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("")));
-    }
-    Ok(())
-}
-
-/// The oldest MStitchX this program works with: an older copy is updated from its repository at the start.
-const MSTITCHX_MIN: &str = "0.4.0";
-
-/// MStitchX (the live stitcher) in the same copy, from its repository.
-fn mstitchx(st: &Arc<Mutex<State>>) -> Result<(), String> {
-    let py = venv_python().display().to_string();
-    st.lock().unwrap().stage = "MStitchX: installing".into();
-    let uv = uv(st)?;
-    let out = command(&uv).args(["pip", "install", "--upgrade", "--python", &py, "mstitchx @ git+https://github.com/andryushonny/MStitchX"]).output().map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(()) } else { Err("MStitchX could not be installed".into()) }
-}
-
-fn nvidia() -> bool {
-    command("nvidia-smi").arg("-L").output().map(|o| o.status.success()).unwrap_or(false)
-}
-
-/// MStitchX there and new enough, with its neural part: torch built for CUDA when there is an NVIDIA card
-/// (the stitching runs on it), kornia (LighterGlue), XFeat's code and weights (fetched once, kept by torch).
-fn mstitchx_ready(st: &Arc<Mutex<State>>) -> Result<(), String> {
-    let py = venv_python().display().to_string();
-    let have = run(&py, &["-c", "import mstitchx; print(mstitchx.__version__)"]).ok().map(|v| v.trim().to_string());
-    if have.as_deref().map_or(true, |v| newer(MSTITCHX_MIN, v)) {
-        mstitchx(st)?;
-    }
-    let gpu = nvidia();
-    let ok = match run(&py, &["-c", "import torch, kornia; print(torch.cuda.is_available())"]) {
-        Ok(s) => !gpu || s.trim() == "True",
-        Err(_) => false,
-    };
-    if !ok {
-        let uv = uv(st)?;
-        st.lock().unwrap().stage = if gpu { "MStitchX: installing torch for the graphics card (CUDA, about 2.5 GB, once)".into() } else { "MStitchX: installing torch".into() };
-        let mut args = vec!["pip", "install", "--python", py.as_str(), "--reinstall-package", "torch", "torch"];
-        if gpu {
-            args.extend(["--index-url", "https://download.pytorch.org/whl/cu126"]);
-        }
-        let out = command(&uv).args(&args).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("torch: {}", err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("")));
-        }
-        let out = command(&uv).args(["pip", "install", "--python", &py, "kornia", "tqdm"]).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err("kornia could not be installed".into());
-        }
-    }
-    let cached = "import torch, os; raise SystemExit(0 if os.path.isdir(os.path.join(torch.hub.get_dir(), 'verlab_accelerated_features_main')) else 1)";
-    if run(&py, &["-c", cached]).is_err() {
-        st.lock().unwrap().stage = "MStitchX: fetching XFeat (once)".into();
-        run(&py, &["-c", "import torch; torch.hub.load('verlab/accelerated_features', 'XFeat', pretrained=True, trust_repo=True)"])?;
     }
     Ok(())
 }
@@ -252,13 +199,10 @@ pub fn start(cmd: String, force: bool) -> Arc<Mutex<State>> {
                     match &here {
                         Some(v) if !newer(&l, v) && !force => {
                             journal_tools(&s2)?;
-                            // MStitchX beside it, new enough, with its neural part
-                            let x = mstitchx_ready(&s2).err().map(|e| format!("; MStitchX: {e}")).unwrap_or_default();
-                            Ok((managed_command(), format!("MStitch {v}, up to date{x}")))
+                            Ok((managed_command(), format!("MStitch {v}, up to date")))
                         }
                         _ => {
                             install(&s2, &l, wheel)?;
-                            let _ = mstitchx_ready(&s2);
                             let now = version(&managed_command()).ok_or("installed, but it does not start")?;
                             Ok((managed_command(), match &here {
                                 Some(v) => format!("MStitch updated {v} -> {now}"),

@@ -7,7 +7,6 @@ mod calib;
 mod corner;
 mod cross;
 mod drawing;
-mod editor;
 mod export;
 mod focus;
 mod flat;
@@ -26,7 +25,6 @@ mod picture;
 mod pixels;
 mod project;
 mod scan;
-mod stitchx;
 mod summary;
 mod watch;
 
@@ -156,6 +154,10 @@ pub struct ExportState {
 }
 
 pub struct App {
+    /// Scan pressed: the lattice chooser (a selection waiting for it), the gate's answer, calibrations running
+    pub lattice_ask: Option<u32>,
+    pub gate_view: Option<(u32, Vec<scan::GateItem>)>,
+    pub cal_runs: Vec<Arc<Mutex<scan::CalRun>>>,
     pub link: Arc<Link>,
     pub proj: Project,
     pub dirty: bool,
@@ -242,12 +244,6 @@ pub struct App {
     pub live_pic: Option<(u64, Picture)>,
     /// MStitchX beside the live camera: the MStitchX map under the camera loaded, each still picture placed on
     /// it (the camera's rectangle and picture are drawn there: camera and map always agree)
-    pub xlive: Option<(String, Arc<crate::stitchx::XProc>)>,
-    pub xlive_sent: Instant,
-    pub xlive_busy: Arc<std::sync::atomic::AtomicBool>,
-    pub xlive_failed: Option<Instant>,
-    /// the last placement: (map, that selection's fix, MStitchX's answer)
-    pub xlive_fix: Option<(String, Option<geom::Affine>, serde_json::Value)>,
     pub jobs: Vec<Arc<Mutex<scan::Job>>>,
     pub export: Option<Arc<Mutex<ExportState>>>,
     pub calib: Option<Arc<Mutex<calib::Calib>>>,
@@ -281,8 +277,6 @@ pub struct App {
     pub focusing: Option<Arc<Mutex<Option<Result<(f64, f64, usize), String>>>>>,
     /// the selection whose map the arrows move by hand (Move map)
     pub nudging: Option<u32>,
-    /// the Draft editor: a draft map as its frames, each moved by hand onto the drawing
-    pub editor: Option<editor::Editor>,
     /// Settings: all of them (detailed) or the everyday ones (short)
     pub settings_full: bool,
     /// the selection whose scans are listed to pick the one shown
@@ -445,11 +439,6 @@ impl App {
             thumbs_kept: Default::default(),
             last_thumb: ([f64::MAX, f64::MAX], Instant::now()),
             live_pic: None,
-            xlive: None,
-            xlive_sent: Instant::now(),
-            xlive_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            xlive_failed: None,
-            xlive_fix: None,
             jobs: vec![],
             export: None,
             calib: None,
@@ -465,7 +454,6 @@ impl App {
             ae_once: None,
             cam_applied: false,
             cam_sent: None,
-            editor: None,
             watch: watch::Watch::new(),
             objective_hint: None,
             label_edits: HashMap::new(),
@@ -488,6 +476,9 @@ impl App {
             keys: keys::Keys::load(stored("keys")),
             keys_open: false,
             hand_key: String::new(),
+            lattice_ask: None,
+            gate_view: None,
+            cal_runs: vec![],
             mstitch_setup: None,
             mstitch_note: String::new(),
             link_name: name.clone(),
@@ -1765,110 +1756,13 @@ impl App {
     }
 
     /// Finished scans: record them in the project, load their maps; their frames go into the preview.
-    /// Where the camera's picture really is on the map under it (MStitchX maps): the stage has no encoder and
-    /// misses by its repeatability and backlash; MStitchX matches the still picture with the map's frames.
-    fn poll_xlive(&mut self) {
-        use std::sync::atomic::Ordering;
-        if self.proj.scan.stitcher != "mstitchx" {
-            self.xlive = None;
-            self.xlive_fix = None;
-            return;
-        }
-        let live = {
-            let s = self.link.state.lock().unwrap();
-            s.live.as_ref().map(|l| (l.xyz, l.moving))
-        };
-        let Some((xyz, moving)) = live else { return };
-        let p = [xyz[0], xyz[1]];
-        if let Some((name, x)) = &self.xlive {
-            if let Some(v) = x.live.lock().unwrap().take() {
-                self.xlive_busy.store(false, Ordering::SeqCst);
-                let fix = self.proj.sample().selections.iter().find(|s| s.best_scan().and_then(|b| b.map.as_ref()) == Some(name)).and_then(|s| s.fix);
-                self.xlive_fix = Some((name.clone(), fix, v));
-            }
-        }
-        // a placement holds while the stage stands where it was taken
-        if let Some((_, _, v)) = &self.xlive_fix {
-            let st = [v["stage_um"][0].as_f64().unwrap_or(f64::NAN), v["stage_um"][1].as_f64().unwrap_or(f64::NAN)];
-            if moving || !(geom::len(geom::sub(st, p)) < 0.3) {
-                self.xlive_fix = None;
-            }
-        }
-        if moving || self.xlive_busy.load(Ordering::SeqCst) || self.xlive_sent.elapsed() < std::time::Duration::from_millis(800) {
-            return;
-        }
-        if self.xlive_failed.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
-            return;
-        }
-        // the MStitchX map under the camera (shown ones, from the top)
-        let mut want: Option<String> = None;
-        for s in self.proj.sample().selections.iter().filter(|s| s.visible) {
-            let Some(m) = s.best_scan().and_then(|b| b.map.clone()) else { continue };
-            if !self.proj.path(&m).join("mstitchx_poses.json").exists() {
-                continue;
-            }
-            if let (Some(raw), Some(&(w, h))) = (self.map_raw.get(&m), self.map_size.get(&m)) {
-                let uv = s.fix.map(|f| raw.then(&f)).unwrap_or(*raw).inverse().apply(p);
-                if uv[0] >= 0.0 && uv[1] >= 0.0 && uv[0] < w as f64 && uv[1] < h as f64 {
-                    want = Some(m);
-                    break;
-                }
-            }
-        }
-        let Some(m) = want else { return };
-        self.xlive_sent = Instant::now();
-        if self.xlive.as_ref().is_none_or(|(n, x)| n != &m || !x.alive()) {
-            let dir = self.proj.path(&m);
-            let frames = dir.parent().map(|d| d.join("frames")).unwrap_or_else(|| dir.clone());
-            match crate::stitchx::XProc::companion(&self.proj.scan.mstitchx, self.link.clone(), &frames, &dir, &self.proj.scan.x_matcher) {
-                Ok(x) => self.xlive = Some((m, Arc::new(x))),
-                Err(e) => {
-                    self.message = format!("live on the map: {e}");
-                    self.xlive_failed = Some(Instant::now());
-                }
-            }
-            return;
-        }
-        let Some((_, x)) = &self.xlive else { return };
-        if x.loaded.lock().unwrap().is_none() {
-            return; // still reading the map's frames
-        }
-        // a full frame where the camera stands, made as the scan makes its frames, placed by MStitchX
-        self.xlive_busy.store(true, Ordering::SeqCst);
-        let (x, link, optics, busy) = (x.clone(), self.link.clone(), self.proj.optics().clone(), self.xlive_busy.clone());
-        let stem = self.proj.path(&m).join("live").join("now");
-        std::thread::spawn(move || {
-            let r = (|| -> Result<(), String> {
-                let f = link.snap(json!({"x": p[0], "y": p[1], "settle_ms": 0.0}))?;
-                let raw = pixels::unpack(&f.meta, &f.data)?;
-                let sensor = raw.undistorted_scaled(&optics, 1.0);
-                std::fs::create_dir_all(stem.parent().unwrap()).map_err(|e| e.to_string())?;
-                let mut meta = f.meta.clone();
-                meta["fmt"] = json!(sensor.fmt);
-                sensor.save(&meta, &stem).map_err(|e| e.to_string())?;
-                x.send(&json!({"type": "live", "path": crate::stitchx::frame_path(&stem), "meta": meta}));
-                Ok(())
-            })();
-            if r.is_err() {
-                busy.store(false, Ordering::SeqCst);
-            }
-        });
-    }
-
     fn poll_jobs(&mut self) {
+        self.cal_runs.retain(|c| c.lock().unwrap().done.as_ref().is_none_or(|r| r.is_err()) || self.gate_view.is_some());
         let mut finished = vec![];
         let mut asked: Option<String> = None;
-        let mut reshoot: Vec<(u32, geom::Rect, String)> = vec![];
+        let reshoot: Vec<(u32, geom::Rect, String)> = vec![];
         for (k, j) in self.jobs.iter().enumerate() {
             let mut jb = j.lock().unwrap();
-            // MStitchX asks for a region again (a frame it could place by the stage alone, a soft one): queued
-            let sel_id = jb.selection;
-            for r in std::mem::take(&mut jb.requests) {
-                let g = &r["args"]["region"];
-                if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (g[0].as_f64(), g[1].as_f64(), g[2].as_f64(), g[3].as_f64()) {
-                    reshoot.push((sel_id, geom::Rect { x0, y0, x1, y1 }, r["args"]["why"].as_str().unwrap_or("").to_string()));
-                }
-            }
             if jb.phase != scan::Phase::Scanning && jb.scan_s.is_none() && jb.done > 0 {
                 let t = jb.started.elapsed().as_secs_f64();
                 jb.scan_s = Some(t);
@@ -2032,15 +1926,7 @@ impl App {
             reference: self.reference_for(sel),
             design: self.design_for(sel),
             average: self.proj.scan.average_frames.max(1),
-            // Draft Stitch: MStitchX by phase correlation only (on the card when it has one), frames and map in
-            // grey; Quality Stitch: the neural matcher, colour
-            x: (self.proj.scan.stitcher == "mstitchx" || mode == project::Mode::Quick).then(|| scan::XCfg {
-                cmd: self.proj.scan.mstitchx.clone(),
-                matcher: if mode == project::Mode::Quick { "pc-gpu".into() } else { self.proj.scan.x_matcher.clone() },
-                col_steps: self.proj.scan.x_col_steps.max(1),
-                bin: if mode == project::Mode::Quick { 2 } else { 1 },
-                draft: mode == project::Mode::Quick,
-            }),
+            lattice: self.proj.sample().substrate_lattice.clone(),
             drawing: self.drawing_for(sel),
         }
     }
@@ -2050,11 +1936,6 @@ impl App {
     pub fn drawn_fix(&self, map: &str, raw: geom::Affine, l: &geom::Lattice) -> Option<geom::Affine> {
         let (dpx, q) = self.map_drawing.get(map)?;
         if q["bundle_numbering"].as_str() != Some("lattice") {
-            return None;
-        }
-        // a map stitched by MStitchX is put among the others by phase correlation over the overlaps (as before),
-        // not held where its own crosses say
-        if self.proj.path(map).join("mstitchx_poses.json").exists() {
             return None;
         }
         let d = self.proj.sample().design.as_ref()?;
@@ -2250,13 +2131,6 @@ impl App {
                         self.proj.scan.mstitch = cmd.clone();
                         self.changed();
                     }
-                    // MStitchX lives in the same copy: its command follows MStitch's (unless set by hand)
-                    if mstitch_setup::is_managed(&cmd) && self.proj.scan.mstitchx == "python -m mstitchx" {
-                        if let Some(base) = cmd.strip_suffix("-m mstitch") {
-                            self.proj.scan.mstitchx = format!("{base}-m mstitchx");
-                            self.changed();
-                        }
-                    }
                     let fresh = what.contains("updated") || what.contains("installed");
                     self.mstitch_note = what;
                     if fresh {
@@ -2424,20 +2298,11 @@ impl App {
     }
 
     pub fn restitch(&mut self, id: u32) {
-        let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { return };
-        let Some(sc) = sel.scans.iter().rev().find(|sc| !sc.frames.is_empty()).cloned() else { return };
-        // one at a time per selection
-        if self.jobs.iter().any(|j| j.lock().unwrap().selection == id) {
-            self.message = format!("{}: a scan or stitch of it is running already", sel.name);
-            return;
+        // MStitch 2 deletes the frames once the map is made (they would fill the disk): a stitch is redone by
+        // scanning again, with the parameters changed in its summary window
+        if let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id) {
+            self.message = format!("{}: the frames are not kept after a stitch; scan it again (Scan)", sel.name);
         }
-        let frames = self.proj.path(&sc.frames);
-        let stamp = now_text().replace([':', ' '], "-");
-        let map = frames.parent().unwrap_or(&frames).join(format!("map_{stamp}"));
-        let s = self.scan_settings(&sel, sc.mode);
-        let job = scan::restitch(self.link.clone(), id, sc.mode, s, frames, map);
-        self.jobs.push(job);
-        self.message = format!("{}: stitching the {} scan again", sel.name, sc.mode.name());
     }
 
     /// One round of a quality scan in several, each really different from the others: round 1 as usual; round 2
@@ -2602,6 +2467,106 @@ impl App {
         self.changed();
     }
 
+    /// Scan pressed: the lattice first (chosen from a list), then MStitch's gate (every calibration of the
+    /// objective present and fresh, the focus plane over the region); only then into the queue.
+    pub fn request_scan(&mut self, id: u32) {
+        let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { return };
+        let Some(lattice) = self.proj.sample().substrate_lattice.clone() else {
+            self.lattice_ask = Some(id);
+            return;
+        };
+        let (exp, light) = {
+            let s = self.link.state.lock().unwrap();
+            (s.telemetry["camera"]["info"]["exposure_ms"].as_f64(), s.telemetry["stage"]["light"].as_i64())
+        };
+        let objective = self.proj.optics_of(&sel).objective.clone();
+        match scan::gate(&self.proj.scan.mstitch, &objective, Some(&lattice), &sel.rect, exp, light) {
+            Ok((true, items)) => {
+                let warn: Vec<String> = items.iter().filter(|i| i.warn).map(|i| format!("{}: {}", i.item, i.msg)).collect();
+                if !warn.is_empty() {
+                    self.message = format!("{}: scan allowed, but: {}", sel.name, warn.join("; "));
+                }
+                self.enqueue(id, project::Mode::Quality);
+            }
+            Ok((false, items)) => {
+                self.message = format!("{}: scan refused by MStitch: calibrations missing or stale", sel.name);
+                self.gate_view = Some((id, items));
+            }
+            Err(e) => self.message = format!("MStitch gate: {e}"),
+        }
+    }
+
+    /// The lattice chooser and the gate's list (with a button per missing calibration).
+    pub fn gate_windows(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.lattice_ask {
+            let mut open = true;
+            let mut chosen: Option<&str> = None;
+            egui::Window::new("Substrate lattice").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+                ui.label("Which lattice of crosses is on this substrate? MStitch anchors the map to it and refuses to scan without it.");
+                ui.add_space(6.0);
+                if ui.button("E-beam lattice: el56, 56 x 56, pitch 90 um").clicked() {
+                    chosen = Some("el56");
+                }
+                if ui.button("Optical lattice: opt30, 30 x 30, pitch 200 um").clicked() {
+                    chosen = Some("opt30");
+                }
+            });
+            if let Some(l) = chosen {
+                self.proj.sample_mut().substrate_lattice = Some(l.to_string());
+                self.changed();
+                self.lattice_ask = None;
+                self.request_scan(id);
+            } else if !open {
+                self.lattice_ask = None;
+            }
+        }
+        if let Some((id, items)) = self.gate_view.clone() {
+            let mut open = true;
+            let mut run: Option<String> = None;
+            let sel = self.proj.sample().selections.iter().find(|s| s.id == id).cloned();
+            egui::Window::new("MStitch: calibrations before the scan").collapsible(false).open(&mut open).show(ctx, |ui| {
+                ui.label("A scan is allowed only when every item is green: without them the error grows with every frame.");
+                egui::Grid::new("gate").striped(true).show(ui, |ui| {
+                    for it in &items {
+                        let col = if !it.ok { egui::Color32::from_rgb(230, 90, 80) } else if it.warn { egui::Color32::from_rgb(230, 180, 60) } else { egui::Color32::from_rgb(110, 200, 110) };
+                        ui.label(egui::RichText::new(if it.ok { "OK" } else { "MISSING" }).color(col));
+                        ui.label(&it.item);
+                        ui.label(&it.msg);
+                        if !it.ok && it.item != "lattice" && ui.button("Calibrate").clicked() {
+                            run = Some(it.item.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+                for c in &self.cal_runs {
+                    let c = c.lock().unwrap();
+                    let state = match &c.done {
+                        None => "running".to_string(),
+                        Some(Ok(())) => "done".to_string(),
+                        Some(Err(e)) => format!("FAILED: {e}"),
+                    };
+                    ui.label(format!("{}: {state}  {}", c.item, c.lines.last().cloned().unwrap_or_default()));
+                }
+                if ui.button("Check again").clicked() {
+                    run = Some("__check".into());
+                }
+            });
+            if let (Some(item), Some(sel)) = (run, sel) {
+                if item == "__check" {
+                    self.gate_view = None;
+                    self.request_scan(id);
+                } else {
+                    let objective = self.proj.optics_of(&sel).objective.clone();
+                    let lat = self.proj.sample().substrate_lattice.clone();
+                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, lat.as_deref(), &sel.rect));
+                }
+            }
+            if !open {
+                self.gate_view = None;
+            }
+        }
+    }
+
     pub fn start_scan(&mut self, id: u32, mode: project::Mode) {
         let Some(sel) = self.proj.sample().selections.iter().find(|s| s.id == id).cloned() else { return };
         let stamp = now_text().replace([':', ' '], "-");
@@ -2638,7 +2603,8 @@ impl App {
             self.set_pause(true);
         }
         let objective = self.proj.optics_of(&sel).objective.clone();
-        let rounds = if mode == project::Mode::Quality { self.proj.scan.quality_rounds.max(1) } else { 1 };
+        // MStitch 2 makes its own passes (shifted snakes, reshoots) until the stitch is stable: one task
+        let rounds = 1;
         if rounds == 1 {
             self.queue.push(Task { selection: id, mode, objective, frames: n, round: None });
         } else {
@@ -2808,84 +2774,6 @@ impl App {
         self.want_full.insert(m.to_string());
     }
 
-    /// The Draft editor on a selection's shown map (MStitchX's, with its frames beside it).
-    pub fn open_editor(&mut self, id: u32) {
-        let Some(s) = self.proj.sample().selections.iter().find(|s| s.id == id) else { return };
-        let Some(sc) = s.best_scan() else { return };
-        let Some(m) = sc.map.clone() else { return };
-        let (md, fd) = (self.proj.path(&m), self.proj.path(&sc.frames));
-        match editor::Editor::open(id, &m, &md, &fd) {
-            Ok(e) => {
-                self.editor = Some(e);
-                self.nudging = None;
-            }
-            Err(e) => self.message = e,
-        }
-    }
-
-    /// The editor's window: what is picked, its offset, the drawing, Save / Close.
-    pub fn editor_window(&mut self, ctx: &egui::Context) {
-        let Some(mut ed) = self.editor.take() else { return };
-        let (msg, reload) = ed.poll();
-        if let Some(m) = msg {
-            self.message = m;
-        }
-        if let Some(m) = reload {
-            self.reload_map(&m);
-        }
-        let name = self.proj.sample().selections.iter().find(|s| s.id == ed.sel).map(|s| s.name.clone()).unwrap_or_default();
-        let mut open = true;
-        let mut close = false;
-        egui::Window::new(format!("Editor: {name}")).open(&mut open).resizable(false).default_pos([360.0, 80.0]).show(ctx, |ui| {
-            ui.label(egui::RichText::new(&ed.note).weak());
-            ui.separator();
-            if let Some(i) = ed.picked.filter(|&i| i < ed.frames.len()) {
-                let f = &mut ed.frames[i];
-                let (r, c) = (f.id / 100_000, f.id % 100_000);
-                ui.horizontal(|ui| {
-                    ui.label(format!("frame r{r} c{c}: moved"));
-                    let a = ui.add(egui::DragValue::new(&mut f.off[0]).speed(0.25).fixed_decimals(1).suffix(" px"));
-                    let b = ui.add(egui::DragValue::new(&mut f.off[1]).speed(0.25).fixed_decimals(1).suffix(" px"));
-                    if a.changed() || b.changed() {
-                        ed.dirty = true;
-                    }
-                    if ui.button("Back").on_hover_text("this frame where MStitchX put it").clicked() {
-                        f.off = [0.0, 0.0];
-                        ed.dirty = true;
-                    }
-                });
-            } else {
-                ui.label(egui::RichText::new("click a frame to pick it").weak());
-            }
-            let moved = ed.frames.iter().filter(|f| f.off != [0.0, 0.0]).count();
-            ui.horizontal(|ui| {
-                ui.label(format!("{moved} of {} frames moved", ed.frames.len()));
-                if ui.add_enabled(moved > 0, egui::Button::new("All back")).clicked() {
-                    for f in ed.frames.iter_mut() {
-                        f.off = [0.0, 0.0];
-                    }
-                    ed.dirty = true;
-                }
-            });
-            ui.separator();
-            crate::overlay::controls(self, ui);
-            if let Some((xy, d)) = crate::overlay::nearest_cross(self.proj.sample(), self.center) {
-                ui.label(egui::RichText::new(format!("middle of the view: by cross ({}, {}), {d:.1} um from it", xy[0], xy[1])).weak());
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!ed.busy() && (ed.dirty || moved > 0), egui::Button::new("Save")).on_hover_text("the offsets kept beside the map; the map drawn again from the frames where they now are").clicked() {
-                    ed.save(&self.proj.scan.mstitchx);
-                }
-                if ui.button("Close").on_hover_text("back to the map (what is not saved is dropped)").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if open && !close {
-            self.editor = Some(ed);
-        }
-    }
 
     pub fn nudge(&mut self, id: u32, d: P2) {
         let base = self.proj.sample().base_sel().or(self.proj.sample().lattice_sel);
@@ -3165,7 +3053,6 @@ impl eframe::App for App {
         let t0 = Instant::now();
         self.load_maps();
         self.poll_jobs();
-        self.poll_xlive();
         self.poll_calibration();
         self.poll_flat();
         self.poll_zcal();
@@ -3217,11 +3104,11 @@ impl eframe::App for App {
         panels::run_corner(self, ui.ctx(), map_rect);
         panels::settings(self, ui.ctx());
         panels::queue(self, ui.ctx());
-        self.editor_window(ui.ctx());
         self.ae_step();
         panels::controls(self, ui.ctx());
         panels::keys_window(self, ui.ctx());
         panels::summary_window(self, ui.ctx());
+        self.gate_windows(ui.ctx());
         panels::goto_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
         panels::scan_picker(self, ui.ctx());

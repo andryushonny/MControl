@@ -46,11 +46,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let stage = app.link.stage_pos();
 
     // ---- input: pan, zoom, keys
-    // the Draft editor: the left button picks a frame and drags it (Shift: all the frames); elsewhere it pans
-    let edited = editor_input(app, &resp, ui, &view);
     // Move map: the left button drags that selection's map (the others still pan the view)
-    if edited {
-    } else if let (Some(id), true) = (app.nudging, resp.dragged_by(egui::PointerButton::Primary)) {
+    if let (Some(id), true) = (app.nudging, resp.dragged_by(egui::PointerButton::Primary)) {
         let d = resp.drag_delta();
         if d != egui::Vec2::ZERO {
             let a = view.to_stage(rect.center());
@@ -94,13 +91,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let vb = view.stage_box();
     // every map, whatever objective took it
     for s in sample.selections.iter().rev() {
-        // in the editor: its frames, each where it is put, instead of the map
-        if app.editor.as_ref().is_some_and(|e| e.sel == s.id) {
-            let mut ed = app.editor.take().unwrap();
-            missing |= ed.draw(&ctx, &painter, &view, s.fix, app.frame_no, &mut budget);
-            app.editor = Some(ed);
-            continue;
-        }
         if let Some(m) = s.best_scan().and_then(|sc| sc.map.clone()) {
             let (Some(raw), Some(&(w, h))) = (app.map_raw.get(&m).copied(), app.map_size.get(&m)) else { continue };
             if s.opacity <= 0.004 || !s.visible {
@@ -329,33 +319,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn keys(app: &mut App, ui: &egui::Ui, stage: Option<[f64; 3]>, view: &View) {
     let f = app.proj.optics().field_um();
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
-    // the Draft editor with a frame picked: the arrows move it a frame pixel (Shift: ten) the way they point on
-    // the screen, along the frame's own pixel axes; Esc lets it go
-    if let Some(mut ed) = app.editor.take() {
-        let mut used = false;
-        if let Some(i) = ed.picked.filter(|&i| i < ed.frames.len()) {
-            if app.keys.pressed(ui, Act::Cancel) {
-                ed.picked = None;
-                used = true;
-            }
-            let fix = app.proj.sample().selections.iter().find(|s| s.id == ed.sel).and_then(|s| s.fix);
-            for (k, dx, dy) in [(Act::Left, -1.0, 0.0), (Act::Right, 1.0, 0.0), (Act::Up, 0.0, -1.0), (Act::Down, 0.0, 1.0)] {
-                if app.keys.pressed(ui, k) {
-                    let px = ed.stage_to_px(fix, view.dir_to_stage([dx, dy]));
-                    // the frame axis nearest to the arrow's direction, one pixel (ten with Shift)
-                    let n = if shift { 10.0 } else { 1.0 };
-                    let step = if px[0].abs() >= px[1].abs() { [px[0].signum() * n, 0.0] } else { [0.0, px[1].signum() * n] };
-                    ed.frames[i].off = geom::add(ed.frames[i].off, step);
-                    ed.dirty = true;
-                    used = true;
-                }
-            }
-        }
-        app.editor = Some(ed);
-        if used {
-            return;
-        }
-    }
     let frac = if shift { 0.1 } else if ctrl { 1.0 } else { app.arrow_frac };
     // an arrow moves the picture that way on the screen, however the view is turned or mirrored
     // Move map: the arrows move that selection's map, one map pixel (Shift: ten), not the stage
@@ -580,15 +543,7 @@ fn live(app: &mut App, ctx: &egui::Context, painter: &egui::Painter, view: &View
     };
     let Some((seq, rgb, div, xyz, moving)) = live else { return };
     let stage = [xyz[0], xyz[1]];
-    // where the picture really is on the MStitchX map under it (while the stage stands where it was placed):
-    // the rectangle and the picture are drawn there, so the camera and the map always agree
-    let placed: Option<(P2, f64)> = app.xlive_fix.as_ref().and_then(|(_, fix, v)| {
-        if !v["ok"].as_bool().unwrap_or(false) {
-            return None;
-        }
-        let q = [v["picture_um"][0].as_f64()?, v["picture_um"][1].as_f64()?];
-        Some((fix.map(|f| f.apply(q)).unwrap_or(q), v["spread_um"].as_f64().unwrap_or(0.0)))
-    });
+    let placed: Option<(P2, f64)> = None;
     let p = placed.map(|x| x.0).unwrap_or(stage);
     if app.live_pic.as_ref().map(|x| x.0) != Some(seq) {
         app.live_pic = Some((seq, thumb_picture(&app.proj.optics(), p, rgb.clone(), div, 1.0, 0)));
@@ -724,51 +679,4 @@ fn pick_white(app: &mut App, at: P2) {
         }
         _ => app.message = "no picture (or too dark) under the click to balance on".into(),
     }
-}
-
-/// The Draft editor's mouse: a press on a frame picks it and its drag moves it (frame pixels); Shift + drag moves
-/// the whole map (all its frames together). True when the press was the editor's (the view does not pan).
-fn editor_input(app: &mut App, resp: &egui::Response, ui: &egui::Ui, view: &View) -> bool {
-    let Some(mut ed) = app.editor.take() else { return false };
-    let fix = app.proj.sample().selections.iter().find(|s| s.id == ed.sel).and_then(|s| s.fix);
-    let unfix = |p: P2| fix.map_or(p, |f| f.inverse().apply(p));
-    let shift = ui.input(|i| i.modifiers.shift);
-    let mut used = false;
-    if resp.drag_started_by(egui::PointerButton::Primary) {
-        let at = ui.input(|i| i.pointer.press_origin()).map(|p| unfix(view.to_stage(p)));
-        ed.dragging = if shift { Some(usize::MAX) } else { at.and_then(|q| ed.hit(q)) };
-        if let Some(i) = ed.dragging.filter(|&i| i != usize::MAX) {
-            ed.picked = Some(i);
-        }
-    }
-    if resp.clicked_by(egui::PointerButton::Primary) {
-        if let Some(p) = resp.interact_pointer_pos() {
-            ed.picked = ed.hit(unfix(view.to_stage(p)));
-            used = true;
-        }
-    }
-    if let (Some(i), true) = (ed.dragging, resp.dragged_by(egui::PointerButton::Primary)) {
-        let d = resp.drag_delta();
-        if d != egui::Vec2::ZERO {
-            let a = view.to_stage(view.rect.center());
-            let b = view.to_stage(view.rect.center() + d);
-            let ds = geom::sub(b, a);
-            if i == usize::MAX {
-                let id = ed.sel;
-                app.editor = Some(ed);
-                app.nudge(id, ds);
-                return true;
-            }
-            let px = ed.stage_to_px(fix, ds);
-            ed.frames[i].off = geom::add(ed.frames[i].off, px);
-            ed.dirty = true;
-        }
-        used = true;
-    }
-    if resp.drag_stopped() {
-        used |= ed.dragging.is_some();
-        ed.dragging = None;
-    }
-    app.editor = Some(ed);
-    used
 }

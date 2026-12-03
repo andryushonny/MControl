@@ -80,7 +80,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 1. **Choose the crosses** (Lattice tool, `L` → *Crosses*): *Optical 30 × 30, 200 µm* or *E-beam 56 × 56, 90 µm*. Once per sample; it fixes the numbering and gives drawing coordinates.
 2. **Look around** (Explore, `E`): arrows move, double click goes there, the wheel zooms. Where the camera stood still a small copy stays on the map.
 3. **Select** (`S`): two clicks are the corners of a rectangle. It shows how many frames it takes; the list on the left is the drawing order (top on top) and later the order of the layers in the DXF.
-4. **Scan**: *Quick scan* for a look, *Quality scan* for the export. A quality scan runs in rounds (Settings, *Quality rounds*, 3 by default): each round is scanned and stitched anew with a different grid shift, overlap and order, and the best by all the Summary numbers is kept. Scans wait in a queue grouped by objective; the map appears as soon as it is stitched.
+4. **Scan**: one button. The first time on a sample you choose its lattice (e-beam `el56` or optical `opt30`). MStitch 2 then checks every calibration of the objective (orientation, distortion, dark, flat and vignetting, scale by crosses, exposure, focus, focus plane) and refuses the scan if any is missing or stale; the window lists them with a *Calibrate* button each. The scan itself is MStitch's: passes with shifted snakes, frames taken again, crosses as anchors, strict quality limits, a summary to confirm or decline. Scans wait in a queue grouped by objective; the map appears as soon as it is confirmed.
 5. **Sign the crosses** (`L`): click a cross on the stitched map (found to a tenth of a pixel) and type its X, Y from the sample. Two crosses give the lattice; **three, not on one line**, are better. The program compares the map round them with the lithography drawing (the numbers next to each cross are not symmetric) and turns the lattice the drawing's way round; the panel says what it found.
 6. **Fit to all crosses**: every cross of the lattice is looked for on the map and the lattice is fitted through all of them, so it is right far from the signed ones too.
 7. **Align maps to the lattice** when there is more than one selection: each map is moved onto the crosses on it, so neighbouring selections meet pixel to pixel.
@@ -112,7 +112,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 | Cut and export DXF | the drawing (below) |
 | Open project, Settings | a project is a folder: `project.json`, scans, maps, exports |
 
-**Left panel: samples and selections.** Each selection has its colour, objective, opacity and scans; *Mark entity* says what it is (Crystal, Cross, Dirt, Other; the classes and their colours in Settings → *Entity classes*), shown as a chip on the card and on the map, for labelling a dataset; *Quick scan*, *Quality scan*, *Up* / *Down* (drawing and layer order), *Go* (stage to its centre), *Show*, *Stitch again* (the last frames, stitched anew), *Move map* (by hand, with the arrows, a pixel at a time), *Delete*. The tick says whether it goes into the export.
+**Left panel: samples and selections.** Each selection has its colour, objective, opacity and scans; *Mark entity* says what it is (Crystal, Cross, Dirt, Other; the classes and their colours in Settings → *Entity classes*), shown as a chip on the card and on the map, for labelling a dataset; *Scan*, *Up* / *Down* (drawing and layer order), *Go* (stage to its centre), *Show*, *Stitch again* (the last frames, stitched anew), *Move map* (by hand, with the arrows, a pixel at a time), *Delete*. The tick says whether it goes into the export.
 
 **Right panel** (with the Lattice tool): the drawing's crosses, the signed crosses and their numbers, the fit (pitch, turn, rms), the check against the drawing, *Fit to all crosses*, *Level grid*, *Align maps to the lattice*.
 
@@ -122,8 +122,7 @@ Optosky ATR8300 microscope · MindVision camera · MStitch · AutoCAD DXF</p>
 
 | Setting | Default | What |
 |---|---|---|
-| Overlap quick / quality | 0.25 / 0.35 | part of the field neighbouring frames share |
-| Quality rounds | 3 | quality scans in rounds, the best kept (quick: always 1) |
+| Overlap | 0.35 | part of the field neighbouring frames share |
 | Autofocus while scanning, window | on, ±50 µm | how far from where the scan started focus may go |
 | Autofocus: Fast / **Precise** | Precise | *Fast*: only clearly blurred frames are refocused (climbing in z). *Precise*: also every few frames and at any small drop: 5 frames half a depth of field apart, the peak fitted (to about a tenth of the depth of field), approached from below. Sharpness is Tenengrad on the full-resolution green, over the most detailed quarter of the frame |
 | Settle before a frame, Backlash approach | 30 ms, 20 µm | still and backlash-free frames |
