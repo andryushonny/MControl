@@ -98,7 +98,9 @@ pub fn worker_main(args: &[String]) -> ! {
         let got = {
             let mut d = dev.lock().unwrap();
             match &mut *d {
-                Dev::Mv(c) => c.grab(200, |h, px| {
+                // wait at least one exposure and a half: with a long exposure a short wait times out on every
+                // frame (SDK code -12) and fills the log, though nothing is wrong
+                Dev::Mv(c) => c.grab((c.exposure_us() / 1000.0 * 1.5 + 150.0).clamp(200.0, 10_000.0) as u32, |h, px| {
                     let t_got = now_ns();
                     let (fmt, bits) = format_name(h.media_type);
                     // 12-bit packed from the camera: unpacked here to 16-bit words (the links after compress the
@@ -142,7 +144,7 @@ pub fn worker_main(args: &[String]) -> ! {
                 // no frame for 3 s (cable pulled, camera reset): leave; the server starts a fresh worker,
                 // which opens the camera again
                 let since = *failing_since.get_or_insert(now_ns());
-                if now_ns() - since > 3_000_000_000 {
+                if now_ns() - since > 3_000_000_000 + 3 * exposure_ns(&dev) {
                     let _ = write_json(&mut out, &json!({"event": "error", "error": McError::new("E505", "no frame for 3 s: opening the camera again").json()}));
                     let _ = out.flush();
                     std::process::exit(3);
@@ -497,5 +499,14 @@ impl Camera {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+}
+
+
+/// The exposure now, ns (0 for the simulator): "no frame" means longer than a few of them.
+fn exposure_ns(dev: &std::sync::Mutex<Dev>) -> u64 {
+    match &*dev.lock().unwrap() {
+        Dev::Mv(c) => (c.exposure_us() * 1000.0) as u64,
+        _ => 0,
     }
 }

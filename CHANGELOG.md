@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.7
+- mc-server: the camera is waited for one exposure and a half (at least 200 ms): with a long exposure the log no longer fills with "E503 CameraGetImageBuffer: SDK code -12" (a timeout) on every frame, and the camera is reopened only after 3 s plus three exposures without a frame.
+
 ## 0.15.6
 - Settings: **Stitch limits** -- held-out crosses, pair residuals (chi2), pair and cross outliers, passes agree, stage scale off, scale vs calibration, passes at most; changed ones are kept in the project, shown yellow, each back to its default with one click, and passed to MStitch (2.1.7+).
 
