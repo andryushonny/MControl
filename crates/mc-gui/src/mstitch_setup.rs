@@ -107,14 +107,13 @@ fn newer(a: &str, b: &str) -> bool {
     p(a) > p(b)
 }
 
-/// The latest release: its version and the wheel for Python 3.12 on this machine.
+/// The MStitch wanted: the version on its main branch (pyproject.toml), installed from the repository.
+/// Its old releases (0.x, wheels with another command line: "stitch") are never taken: MControl speaks
+/// MStitch 2 (status, calibrate, scan).
 fn latest() -> Result<(String, Option<String>), String> {
-    let json = run("curl", &["-sSL", "-H", "Accept: application/vnd.github+json", &format!("https://api.github.com/repos/{REPO}/releases/latest")])?;
-    let v: serde_json::Value = serde_json::from_str(&json).map_err(|e| format!("releases: {e}"))?;
-    let tag = v["tag_name"].as_str().ok_or("no MStitch release yet")?.trim_start_matches('v').to_string();
-    let plat = if cfg!(windows) { "win_amd64" } else { "linux_x86_64" };
-    let wheel = v["assets"].as_array().into_iter().flatten().filter_map(|a| a["browser_download_url"].as_str()).find(|u| u.ends_with(".whl") && u.contains("cp312") && u.contains(plat)).map(String::from);
-    Ok((tag, wheel))
+    let toml = run("curl", &["-sSL", &format!("https://raw.githubusercontent.com/{REPO}/main/pyproject.toml")])?;
+    let v = toml.lines().find_map(|l| l.trim().strip_prefix("version").map(|r| r.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())).ok_or("MStitch: no version in its pyproject.toml")?;
+    Ok((v, None))
 }
 
 /// uv, fetched once into the folder.
@@ -185,10 +184,11 @@ pub fn start(cmd: String, force: bool) -> Arc<Mutex<State>> {
     let s2 = st.clone();
     std::thread::spawn(move || {
         let r = (|| -> Result<(String, String), String> {
-            let have = version(&cmd);
+            // MStitch before 2 speaks another command line: as good as none
+            let have = version(&cmd).filter(|v| !newer("2.0.0", v));
             let managed = is_managed(&cmd) || have.is_none();
             // the copy here, if the command in Settings has none
-            let here = if is_managed(&cmd) { have.clone() } else { version(&managed_command()) };
+            let here = if is_managed(&cmd) { have.clone() } else { version(&managed_command()).filter(|v| !newer("2.0.0", v)) };
             let latest = latest();
             match (&have, managed, &latest) {
                 // the user's own Python with MStitch: left alone

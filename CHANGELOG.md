@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.1
+- MStitch is installed from its repository (MStitch 2, the version on its main branch) and kept up to date with it; its old 0.x releases (another command line: "invalid choice: 'status'") are never taken, and such an old MStitch already installed is replaced at the next start.
+
 ## 0.15.0
 - **One Scan, through MStitch 2** (calibrated, cross-anchored stitching: filtered phase correlation, ECC, one global least squares with the lattice's crosses). MStitchX, Draft scan and the editor are gone. Before a scan the substrate's lattice is chosen (E-beam 56 x 56, 90 um, or Optical 30 x 30, 200 um) and MStitch's gate checks every calibration of the objective; retakes are whole new passes, a little shifted. On a real 10x map the crosses held out of the solve land 0.08 um rms from the drawing.
 - **Room light** asked at every opening of a project (Dark, White light, Yellow light): dark frames, flat and exposure are kept and checked per light.
