@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+- **One Scan, through MStitch 2** (calibrated, cross-anchored stitching: filtered phase correlation, ECC, one global least squares with the lattice's crosses). MStitchX, Draft scan and the editor are gone. Before a scan the substrate's lattice is chosen (E-beam 56 x 56, 90 um, or Optical 30 x 30, 200 um) and MStitch's gate checks every calibration of the objective; retakes are whole new passes, a little shifted. On a real 10x map the crosses held out of the solve land 0.08 um rms from the drawing.
+- **Room light** asked at every opening of a project (Dark, White light, Yellow light): dark frames, flat and exposure are kept and checked per light.
+- **Calibration** window: every MStitch calibration of the objective on the microscope, each or All in order, its questions answered in the window; kept on this PC for every project.
+- **Autofocus on hifrac** (the part of the spectrum above a cut; brightness cancels), sobel and laplace to compare; the cut per objective in Settings; the **Autofocus** button turns it on and off. **Focus** takes a curve +-50 um in the z motor's own steps, goes to its peak and draws the curve (the focus calibration draws it too). Focus points of an objective give the scan's focus plane.
+- Settings: **Smooth seams** and **Crop to a rectangle** for the stitched map (brightness only, geometry untouched).
+- The top bar in groups: tools | Objective, Light, Focus, Autofocus, Snap, Calibration, Go to | Export, More | New project, Open project | Notes, Settings. **New project** makes the project's folder where you say.
+- The live camera only in Explore; a cross's numbers written once (the square's top left); the lattice's rows line up; Scan a wide button.
+- mcontrol.manual: a small window to steer the stage by keys (arrows: x, y; < >: z) with a crosshair that is not saved.
+
 ## 0.14.2
 - The exposure spam is gone: the exposure slider re-rounding the camera's own value (49.987 -> 49.99) counted as a change on every frame and was sent each time. Only the operator's own touch is an edit now, and a value equal to the one last sent is not sent again.
 - **Auto once** beside the exposure: MControl's own auto exposure, run once (before a scan, on a typical place): the brightest 0.5 % of the view brought to 80 % of the range, nothing saturated, in a few steps; then it stays put and is kept for the objective.
