@@ -833,6 +833,12 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
             ui.label("Overlap");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.overlap_quality, 0.15..=0.6)).on_hover_text("of neighbouring frames in a scan").changed();
             ui.end_row();
+            ui.label("Smooth seams");
+            changed |= ui.checkbox(&mut app.proj.scan.blend_seams, "").on_hover_text("soft seams and one brightness factor per frame: brightness only, no pixel moves -- the map's geometry (and the lithography) is the same").changed();
+            ui.end_row();
+            ui.label("Crop to a rectangle");
+            changed |= ui.checkbox(&mut app.proj.scan.crop_rect, "").on_hover_text("the map cut to the largest rectangle covered by frames: no stepped edges").changed();
+            ui.end_row();
             ui.label("Frames averaged");
             changed |= ui.add(egui::Slider::new(&mut app.proj.scan.average_frames, 1..=16)).on_hover_text("at every place, the noise down by the square root: the faint texture of bare substrate starts to match. Each one more exposure").changed();
             ui.end_row();

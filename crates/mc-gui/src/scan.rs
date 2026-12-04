@@ -173,6 +173,9 @@ pub struct Settings {
     pub lattice: Option<String>,
     /// the room light of this session: "dark", "white" or "yellow"
     pub ambient: Option<String>,
+    /// the map's look: soft seams + brightness matching; cut to one rectangle (Settings)
+    pub blend: bool,
+    pub crop: bool,
     /// the drawing for MStitch to find and name the crosses on the frames and solve every frame in the
     /// drawing's coordinates (reference/drawing.json)
     pub drawing: Option<DrawingRef>,
@@ -276,6 +279,7 @@ fn run_mstitch(s: &Settings, rect: &Rect, map: &Path, job: &Mutex<Job>) -> Resul
     cmd.arg("scan").arg("--objective").arg(&s.optics.objective).arg("--ambient").arg(&ambient).arg("--lattice").arg(&lattice).arg("--region")
         .args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}"))).arg("--out").arg(map)
         // the operator's focus points of this objective on this sample: MStitch's focus plane
+        .args(["--blend", if s.blend { "on" } else { "off" }, "--crop", if s.crop { "on" } else { "off" }])
         .arg("--focus-points").args(s.focus.marks.iter().flat_map(|p| p.iter().map(|v| format!("{v:.3}"))))
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start MStitch ({}): {e}", s.mstitch))?;

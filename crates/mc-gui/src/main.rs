@@ -1937,6 +1937,8 @@ impl App {
             average: self.proj.scan.average_frames.max(1),
             lattice: self.proj.sample().substrate_lattice.clone(),
             ambient: self.ambient.clone(),
+            blend: self.proj.scan.blend_seams,
+            crop: self.proj.scan.crop_rect,
             drawing: self.drawing_for(sel),
         }
     }

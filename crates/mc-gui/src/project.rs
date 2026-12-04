@@ -337,6 +337,12 @@ pub struct ScanSettings {
     /// overlap of neighbouring frames, part of the field
     pub overlap_quick: f64,
     pub overlap_quality: f64,
+    /// the map's look (brightness only, no pixel moves): soft seams with brightness matching, and the map cut to one
+    /// rectangle; MStitch reads them at every stitch
+    #[serde(default = "yes")]
+    pub blend_seams: bool,
+    #[serde(default = "yes")]
+    pub crop_rect: bool,
     pub settle_ms: f64,
     /// every frame is approached from the same side, from this far back (no backlash in the data)
     pub back_um: f64,
@@ -429,7 +435,7 @@ fn focus_max() -> f64 {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, blend_seams: true, crop_rect: true, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
     }
 }
 
