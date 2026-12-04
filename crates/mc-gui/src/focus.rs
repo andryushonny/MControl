@@ -51,6 +51,165 @@ impl Mode {
     }
 }
 
+/// What "sharp" means for the autofocus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Metric {
+    /// part of the frame's spectrum above a cut (experiment 05: the clear peak, light does not move it)
+    #[default]
+    Hifrac,
+    /// squared Sobel gradient above the noise, over the squared brightness
+    Sobel,
+    /// variance of the Laplacian, over the squared brightness
+    Laplace,
+}
+
+impl Metric {
+    pub const ALL: [Metric; 3] = [Metric::Hifrac, Metric::Sobel, Metric::Laplace];
+    pub fn name(&self) -> &'static str {
+        match self {
+            Metric::Hifrac => "hifrac",
+            Metric::Sobel => "sobel",
+            Metric::Laplace => "laplace",
+        }
+    }
+    pub fn help(&self) -> &'static str {
+        match self {
+            Metric::Hifrac => "power of the spectrum above the cut over all of it (k > 0.005): brightness cancels. Best in experiment 05",
+            Metric::Sobel => "gradient energy above the noise, over brightness squared (the old one)",
+            Metric::Laplace => "variance of the Laplacian over brightness squared",
+        }
+    }
+}
+
+/// Part of the power above `k_cut` (cycles per pixel of the 2x2-binned frame) in all of it above 0.005:
+/// P_high / P_total. Defocus multiplies the spectrum by |OTF(k)|^2, which takes the high k first; a gain on
+/// the frame cancels, an offset goes with the mean.
+pub fn hifrac(s: &Sensor, k_cut: f64) -> f64 {
+    use rustfft::{num_complex::Complex, FftPlanner};
+    let (g, w, h) = s.grey2();
+    if w < 16 || h < 16 {
+        return 0.0;
+    }
+    let mean = g.iter().map(|v| *v as f64).sum::<f64>() / g.len() as f64;
+    let mut a: Vec<Complex<f32>> = g.iter().map(|v| Complex::new(*v - mean as f32, 0.0)).collect();
+    let mut pl = FftPlanner::<f32>::new();
+    let fr = pl.plan_fft_forward(w);
+    for row in a.chunks_exact_mut(w) {
+        fr.process(row);
+    }
+    let fc = pl.plan_fft_forward(h);
+    let mut col = vec![Complex::new(0f32, 0.0); h];
+    let (mut hi, mut all) = (0f64, 0f64);
+    let f = |i: usize, n: usize| (if i <= n / 2 { i as f64 } else { i as f64 - n as f64 }) / n as f64;
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = a[y * w + x];
+        }
+        fc.process(&mut col);
+        let kx = f(x, w);
+        for (y, c) in col.iter().enumerate() {
+            let k = kx.hypot(f(y, h));
+            if k > 0.005 {
+                let p = c.norm_sqr() as f64;
+                all += p;
+                if k > k_cut {
+                    hi += p;
+                }
+            }
+        }
+    }
+    if all > 0.0 { hi / all } else { 0.0 }
+}
+
+/// Sharpness of a frame by the chosen metric.
+pub fn sharpness_by(s: &Sensor, m: Metric, k_cut: f64) -> f64 {
+    match m {
+        Metric::Hifrac => hifrac(s, k_cut),
+        Metric::Sobel => sharpness(s),
+        Metric::Laplace => sharpness_laplacian(s),
+    }
+}
+
+/// The peak of a curve: smoothed [1 2 1], then a parabola by least squares through the 5 points round its
+/// maximum (the floor of hifrac makes ln-Gaussians wrong here). None: the maximum at the edge.
+pub fn curve_peak(z: &[f64], v: &[f64]) -> Option<f64> {
+    let n = v.len();
+    if n < 5 {
+        return None;
+    }
+    let sm: Vec<f64> = (0..n).map(|i| {
+        let (a, c) = (v[i.saturating_sub(1)], v[(i + 1).min(n - 1)]);
+        (a + 2.0 * v[i] + c) / 4.0
+    }).collect();
+    let k = (0..n).max_by(|a, b| sm[*a].partial_cmp(&sm[*b]).unwrap())?;
+    if k < 2 || k + 2 >= n {
+        return None;
+    }
+    // y = a t^2 + b t + c, t = z - z_k
+    let (mut s, mut m) = ([0f64; 5], [0f64; 3]);
+    for i in k - 2..=k + 2 {
+        let t = z[i] - z[k];
+        let mut p = 1.0;
+        for j in 0..5 {
+            s[j] += p;
+            if j < 3 {
+                m[j] += p * sm[i];
+            }
+            p *= t;
+        }
+    }
+    // normal equations for (c, b, a): [[s0 s1 s2][s1 s2 s3][s2 s3 s4]]
+    let mat = [[s[0], s[1], s[2]], [s[1], s[2], s[3]], [s[2], s[3], s[4]]];
+    let det = |q: &[[f64; 3]; 3]| q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1]) - q[0][1] * (q[1][0] * q[2][2] - q[1][2] * q[2][0]) + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]);
+    let d = det(&mat);
+    if d.abs() < 1e-18 {
+        return Some(z[k]);
+    }
+    let col = |j: usize| {
+        let mut q = mat;
+        for r in 0..3 {
+            q[r][j] = m[r];
+        }
+        det(&q) / d
+    };
+    let (b, a) = (col(1), col(2));
+    if a >= 0.0 {
+        return Some(z[k]);
+    }
+    Some(z[k] + (-b / (2.0 * a)).clamp(z[k - 2] - z[k], z[k + 2] - z[k]))
+}
+
+/// A focus curve: frames from z0 - half to z0 + half, `step` apart, approached from below, every metric.
+pub struct Curve {
+    pub z0: f64,
+    pub z: Vec<f64>,
+    /// one row per Metric::ALL
+    pub v: Vec<Vec<f64>>,
+    pub metric: Metric,
+    pub peak: Option<f64>,
+}
+
+pub fn sweep_curve(link: &Link, x: f64, y: f64, z0: f64, half: f64, step: f64, metric: Metric, k_cut: f64, settle_ms: f64, stop: &dyn Fn() -> bool) -> Result<Curve, String> {
+    let n = (half / step).round() as i64;
+    let back = 2.0 * step;
+    link.call(json!({"cmd": "goto", "x": x, "y": y, "z": z0 - n as f64 * step - back}))?;
+    let (mut zs, mut v) = (vec![], vec![vec![]; Metric::ALL.len()]);
+    for i in -n..=n {
+        if stop() {
+            return Err("stopped".into());
+        }
+        let f = link.snap(json!({"x": x, "y": y, "z": z0 + i as f64 * step, "settle_ms": settle_ms}))?;
+        let s = pixels::unpack(&f.meta, &f.data)?;
+        zs.push(f.xyz()[2]);
+        for (j, m) in Metric::ALL.iter().enumerate() {
+            v[j].push(sharpness_by(&s, *m, k_cut));
+        }
+    }
+    let j = Metric::ALL.iter().position(|m| *m == metric).unwrap_or(0);
+    let peak = curve_peak(&zs, &v[j]);
+    Ok(Curve { z0, z: zs, v, metric, peak })
+}
+
 /// Depth of field of an objective from its name ("10x", "50x LWD"): d = lambda / NA^2 + e / (M NA), with
 /// lambda = 0.55 um, the camera's 2.2 um pixels and the usual NA for that magnification.
 pub fn dof_um(objective: &str) -> f64 {
@@ -139,6 +298,10 @@ pub fn sharpness(s: &Sensor) -> f64 {
     t / mean.max(1.0).powi(2) * 1e2
 }
 
+fn smin_of(samples: &[(f64, f64, Arc<Packed>, Sensor)]) -> f64 {
+    samples.iter().map(|q| q.1).fold(f64::MAX, f64::min)
+}
+
 /// The peak of sharpness through three points (z, s): a parabola through ln s, i.e. a Gaussian.
 fn peak(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> Option<f64> {
     let (la, lb, lc) = (a.1.max(1e-12).ln(), b.1.max(1e-12).ln(), c.1.max(1e-12).ln());
@@ -203,12 +366,17 @@ pub struct Settings {
     pub retries: usize,
     /// scans: focus still at the edge of the whole range -> pause and ask the operator
     pub ask: bool,
+    pub metric: Metric,
+    /// hifrac's cut, cycles per binned pixel (per objective)
+    pub k_cut: f64,
+    /// the z motor's step, um: sweep steps are whole steps of it (0: any)
+    pub z_motor_um: f64,
 }
 
 impl Settings {
     /// As before the sweep's own settings came: everything from the depth of field.
     pub fn plain(on: bool, drop: f64, max_um: f64, window_um: f64, mode: Mode, dof_um: f64, marks: Vec<[f64; 3]>) -> Settings {
-        Settings { on, drop, max_um, settle_ms: 0.0, window_um, mode, dof_um, marks, coarse_um: 0.0, fine_um: 0.0, every: 4, gate: 0.8, retries: 2, ask: false }
+        Settings { on, drop, max_um, settle_ms: 0.0, window_um, mode, dof_um, marks, coarse_um: 0.0, fine_um: 0.0, every: 4, gate: 0.8, retries: 2, ask: false, metric: Metric::Hifrac, k_cut: 0.15, z_motor_um: 0.0 }
     }
 }
 
@@ -340,7 +508,7 @@ impl Focus {
     fn take(&self, link: &Link, x: f64, y: f64, z: f64) -> Result<(Arc<Packed>, Sensor, f64), String> {
         let f = link.snap(json!({"x": x, "y": y, "z": z, "settle_ms": self.s.settle_ms}))?;
         let s = pixels::unpack(&f.meta, &f.data)?;
-        let sh = sharpness(&s);
+        let sh = sharpness_by(&s, self.s.metric, self.s.k_cut);
         Ok((f, s, sh))
     }
 
@@ -349,7 +517,10 @@ impl Focus {
         let z_guess = self.clamp(z_guess);
         let dof = self.s.dof_um.max(0.2);
         let coarse = if self.s.coarse_um > 0.0 { self.s.coarse_um } else { 2.0 * dof };
-        let fine = (if self.s.fine_um > 0.0 { self.s.fine_um } else { dof / 2.0 }).min(coarse);
+        // whole motor steps: a step the motor cannot make lands twice on the same z
+        let q = |v: f64| if self.s.z_motor_um > 0.0 { (v / self.s.z_motor_um).round().max(1.0) * self.s.z_motor_um } else { v };
+        let coarse = q(coarse);
+        let fine = q((if self.s.fine_um > 0.0 { self.s.fine_um } else { dof / 2.0 }).min(coarse));
         let range = self.s.max_um.max(coarse);
         let (f0, s0, sh0) = self.take(link, x, y, z_guess)?;
         let reference = {
@@ -394,7 +565,8 @@ impl Focus {
                 (b.0, b.1, samples.iter().map(|q| q.1).fold(f64::MAX, f64::min))
             };
             // something to focus on: the best frame stands out of the worst
-            let stands_out = |smax: f64, smin: f64| smax > 1.15 * smin && smax > 1e-9;
+            let ratio = if self.s.metric == Metric::Hifrac { 1.03 } else { 1.15 };
+            let stands_out = |smax: f64, smin: f64| smax > ratio * smin && smax > 1e-9;
             // 1. the sweep, widening: a frame only a little blurred (or the periodic look) starts small
             let near = !blurred || reference.is_some_and(|r| sh0 > 0.5 * r);
             let (mut step, mut half) = if near { (fine, 2.0 * fine) } else { (coarse, 4.0 * coarse) };
@@ -434,7 +606,8 @@ impl Focus {
                 let mut zp = samples[bi].0;
                 if bi > 0 && bi + 1 < samples.len() {
                     let (a, b, c) = ((samples[bi - 1].0, samples[bi - 1].1), (samples[bi].0, samples[bi].1), (samples[bi + 1].0, samples[bi + 1].1));
-                    if let Some(p) = peak(a, b, c) {
+                    let fit = if self.s.metric == Metric::Hifrac { peak((a.0, a.1 - 0.9 * smin_of(&samples)), (b.0, b.1 - 0.9 * smin_of(&samples)), (c.0, c.1 - 0.9 * smin_of(&samples))) } else { peak(a, b, c) };
+                    if let Some(p) = fit {
                         if self.ok(p) {
                             zp = p;
                         }
@@ -535,6 +708,35 @@ mod tests {
         let g = |z: f64| (-(z - 1.3f64).powi(2) / 8.0).exp() * 5.0;
         let p = super::peak((-1.0, g(-1.0)), (1.0, g(1.0)), (3.0, g(3.0))).unwrap();
         assert!((p - 1.3).abs() < 1e-9, "{p}");
+    }
+
+    #[test]
+    fn hifrac_sharper_and_light_free() {
+        let (w, h) = (256, 200);
+        let mk = |blur: usize, gain: f64| {
+            let mut v = vec![0u16; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut s = 0.0;
+                    for k in 0..=blur {
+                        s += if ((x + k) / 16 + y / 16) % 2 == 0 { 180.0 } else { 60.0 };
+                    }
+                    v[y * w + x] = (gain * s / (blur + 1) as f64) as u16;
+                }
+            }
+            Sensor { w, h, bits: 8, fmt: "mono8".into(), v }
+        };
+        let (a, b, c) = (hifrac(&mk(0, 1.0), 0.15), hifrac(&mk(12, 1.0), 0.15), hifrac(&mk(0, 0.5), 0.15));
+        assert!(a > 1.5 * b, "{a} {b}");
+        assert!((a - c).abs() < 0.02 * a, "{a} {c}");
+    }
+
+    #[test]
+    fn peak_of_a_curve_with_a_floor() {
+        let z: Vec<f64> = (-9..=9).map(|i| i as f64 * 5.5556).collect();
+        let v: Vec<f64> = z.iter().map(|z| 0.02 + 0.01 * (-(z - 7.0f64).powi(2) / (2.0 * 30.0f64.powi(2))).exp()).collect();
+        let p = curve_peak(&z, &v).unwrap();
+        assert!((p - 7.0).abs() < 1.5, "{p}");
     }
 
     #[test]

@@ -280,6 +280,7 @@ fn run_mstitch(s: &Settings, rect: &Rect, map: &Path, job: &Mutex<Job>) -> Resul
         .args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}"))).arg("--out").arg(map)
         // the operator's focus points of this objective on this sample: MStitch's focus plane
         .args(["--blend", if s.blend { "on" } else { "off" }, "--crop", if s.crop { "on" } else { "off" }])
+        .args(["--focus-metric", s.focus.metric.name(), "--hifrac-k", &format!("{:.4}", s.focus.k_cut), "--autofocus", if s.focus.on || !s.focus.marks.is_empty() { "on" } else { "off" }])
         .arg("--focus-points").args(s.focus.marks.iter().flat_map(|p| p.iter().map(|v| format!("{v:.3}"))))
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("cannot start MStitch ({}): {e}", s.mstitch))?;
@@ -389,6 +390,8 @@ pub struct CalRun {
     /// the step running now of a sequence ("3/10: distortion")
     pub step: String,
     pub done: Option<Result<(), String>>,
+    /// the focus calibration's curve (every metric), to be drawn
+    pub curve: Option<crate::focus::Curve>,
     stdin: Option<std::process::ChildStdin>,
 }
 
@@ -406,15 +409,17 @@ impl CalRun {
 /// A calibration run by MStitch on the microscope (`mstitch calibrate ITEM`, ITEM "all" for every missing one in
 /// order). MStitch keeps it on this PC (not in the project): one calibration serves every project. Its questions
 /// to the operator come as events and are answered through its stdin.
-pub fn calibrate(mstitch: &str, objective: &str, item: &str, ambient: &str, lattice: Option<&str>, rect: Option<&Rect>) -> Arc<Mutex<CalRun>> {
-    let st = Arc::new(Mutex::new(CalRun { item: item.into(), lines: vec![], ask: None, step: String::new(), done: None, stdin: None }));
+pub fn calibrate(mstitch: &str, objective: &str, item: &str, ambient: &str, lattice: Option<&str>, rect: Option<&Rect>, focus: (crate::focus::Metric, f64)) -> Arc<Mutex<CalRun>> {
+    let st = Arc::new(Mutex::new(CalRun { item: item.into(), lines: vec![], ask: None, step: String::new(), done: None, curve: None, stdin: None }));
+    let fk = format!("{:.4}", focus.1);
+    let fm = focus.0.name();
     let s2 = st.clone();
     let (m, o, it, l, r, amb) = (mstitch.to_string(), objective.to_string(), item.to_string(), lattice.map(String::from), rect.copied(), ambient.to_string());
     std::thread::spawn(move || {
         use std::io::BufRead;
         let res = (|| -> Result<(), String> {
             let mut cmd = mstitch_command(&m)?;
-            cmd.args(["calibrate", &it.replace('_', "-"), "--objective", &o, "--ambient", &amb, "--ask", "stdin"]);
+            cmd.args(["calibrate", &it.replace('_', "-"), "--objective", &o, "--ambient", &amb, "--ask", "stdin", "--focus-metric", fm, "--hifrac-k", &fk]);
             if let Some(r) = r {
                 cmd.arg("--region").args([r.x0, r.y0, r.x1, r.y1].map(|v| format!("{v:.3}")));
             }
@@ -432,6 +437,19 @@ pub fn calibrate(mstitch: &str, objective: &str, item: &str, ambient: &str, latt
                 match v.as_ref().and_then(|v| v["event"].as_str()) {
                     Some("ask") => c.ask = Some(msg.clone()),
                     Some("step") => c.step = msg.clone(),
+                    Some("curve") => {
+                        if let Some(v) = v.as_ref() {
+                            let f = |x: &Value| x.as_array().map(|a| a.iter().filter_map(|q| q.as_f64()).collect::<Vec<f64>>()).unwrap_or_default();
+                            let metric = crate::focus::Metric::ALL.into_iter().find(|m| Some(m.name()) == v["metric"].as_str()).unwrap_or_default();
+                            c.curve = Some(crate::focus::Curve {
+                                z0: v["z0"].as_f64().unwrap_or(0.0),
+                                z: f(&v["z"]),
+                                v: crate::focus::Metric::ALL.iter().map(|m| f(&v["v"][m.name()])).collect(),
+                                metric,
+                                peak: v["peak"].as_f64(),
+                            });
+                        }
+                    }
                     _ => {}
                 }
                 c.lines.push(msg);

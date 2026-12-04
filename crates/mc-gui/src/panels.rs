@@ -35,8 +35,14 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 app.toggle_light();
             }
             let busy_f = app.focusing.is_some();
-            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("find focus here (a sweep in z, as a scan does); by hand: . and , keys (Shift: x5)").clicked() {
+            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("focus curve here: +-50 um in motor steps, the stage goes to the peak and the curve is drawn; by hand: . and , keys (Shift: x5)").clicked() {
                 app.focus_here();
+            }
+            let af = app.proj.scan.autofocus;
+            let t = if af { RichText::new(format!("AF {}", app.proj.scan.focus_metric.name())).color(Color32::from_rgb(140, 230, 140)) } else { RichText::new("AF off") };
+            if ui.add(egui::Button::new(t).selected(af)).on_hover_text("autofocus during scans: on / off (metric and its cut in Settings)").clicked() {
+                app.proj.scan.autofocus = !af;
+                app.changed();
             }
             if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
                 app.link.send(json!({"cmd": "snap"}));
@@ -862,6 +868,27 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                         changed |= ui.selectable_value(&mut app.proj.scan.focus_mode, m, m.name()).on_hover_text(m.help()).changed();
                     }
                 });
+            });
+            ui.end_row();
+            ui.label("Focus metric");
+            ui.horizontal(|ui| {
+                for m in crate::focus::Metric::ALL {
+                    changed |= ui.selectable_value(&mut app.proj.scan.focus_metric, m, m.name()).on_hover_text(m.help()).changed();
+                }
+            });
+            ui.end_row();
+            let ob = app.proj.optics().objective.clone();
+            ui.label(format!("hifrac cut ({ob}), cycles/px"));
+            ui.horizontal(|ui| {
+                let mut k = app.proj.scan.k_cut(&ob);
+                if ui.add(egui::DragValue::new(&mut k).speed(0.002).range(0.02..=0.45).fixed_decimals(3)).on_hover_text("spectrum above this (cycles per pixel of the 2x2-binned frame) counts as sharp; kept for each objective. Lower for objectives whose detail is coarse in pixels").changed() {
+                    app.proj.scan.hifrac_k.insert(ob.clone(), k);
+                    changed = true;
+                }
+                if ui.small_button("0.15").on_hover_text("back to the default").clicked() {
+                    app.proj.scan.hifrac_k.remove(&ob);
+                    changed = true;
+                }
             });
             ui.end_row();
             ui.label("Z step, um");
@@ -2366,4 +2393,50 @@ pub fn export_window(app: &mut App, ctx: &egui::Context) {
         open = false;
     }
     app.export_open = open;
+}
+
+
+/// The last focus curve: every metric, scaled 0..1, the chosen one bold, its peak a vertical line.
+pub fn focus_curve_window(app: &mut App, ctx: &egui::Context) {
+    if !app.focus_curve_open {
+        return;
+    }
+    let Some(c) = app.focus_curve.as_ref() else { return };
+    let mut open = true;
+    egui::Window::new("Focus curve").open(&mut open).default_size([560.0, 340.0]).show(ctx, |ui| {
+        let j = crate::focus::Metric::ALL.iter().position(|m| *m == c.metric).unwrap_or(0);
+        ui.label(match c.peak {
+            Some(p) => format!("{}: peak z {:.2} um ({:+.2} from where Focus was pressed), {} frames, step {:.3} um", c.metric.name(), p, p - c.z0, c.z.len(), if c.z.len() > 1 { (c.z[1] - c.z[0]).abs() } else { 0.0 }),
+            None => format!("{}: no peak inside +-50 um (the sharpest at the edge): focus by hand nearer and press Focus again", c.metric.name()),
+        });
+        let (resp, painter) = ui.allocate_painter(egui::vec2(ui.available_width().max(300.0), 260.0), egui::Sense::hover());
+        let r = resp.rect.shrink2(egui::vec2(36.0, 18.0));
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, Color32::from_gray(80)), egui::StrokeKind::Inside);
+        let (z0, z1) = (c.z.iter().cloned().fold(f64::MAX, f64::min), c.z.iter().cloned().fold(f64::MIN, f64::max));
+        let sx = |z: f64| r.left() + ((z - z0) / (z1 - z0).max(1e-9)) as f32 * r.width();
+        let colours = [Color32::from_rgb(120, 220, 120), Color32::from_rgb(120, 170, 255), Color32::from_rgb(240, 170, 90)];
+        for (k, v) in c.v.iter().enumerate() {
+            let (lo, hi) = (v.iter().cloned().fold(f64::MAX, f64::min), v.iter().cloned().fold(f64::MIN, f64::max));
+            let pts: Vec<egui::Pos2> = c.z.iter().zip(v).map(|(z, y)| egui::pos2(sx(*z), r.bottom() - ((y - lo) / (hi - lo).max(1e-12)) as f32 * r.height())).collect();
+            let w = if k == j { 2.5 } else { 1.0 };
+            painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(w, colours[k % 3])));
+            if k == j {
+                for p in &pts {
+                    painter.circle_filled(*p, 2.0, colours[k % 3]);
+                }
+            }
+            painter.text(egui::pos2(r.right() - 4.0, r.top() + 4.0 + 14.0 * k as f32), egui::Align2::RIGHT_TOP, crate::focus::Metric::ALL[k].name(), egui::FontId::proportional(12.0), colours[k % 3]);
+        }
+        if let Some(p) = c.peak {
+            painter.line_segment([egui::pos2(sx(p), r.top()), egui::pos2(sx(p), r.bottom())], egui::Stroke::new(1.5, Color32::from_rgb(255, 90, 90)));
+        }
+        painter.line_segment([egui::pos2(sx(c.z0), r.top()), egui::pos2(sx(c.z0), r.bottom())], egui::Stroke::new(1.0, Color32::from_gray(150)));
+        for (z, a) in [(z0, egui::Align2::LEFT_TOP), (z1, egui::Align2::RIGHT_TOP)] {
+            painter.text(egui::pos2(sx(z), r.bottom() + 2.0), a, format!("{:+.0} um", z - c.z0), egui::FontId::proportional(11.0), Color32::from_gray(170));
+        }
+        ui.label(RichText::new("grey line: where Focus was pressed; red: the peak (parabola through 5 smoothed points). Each curve scaled to its own 0..1").weak().size(11.0));
+    });
+    if !open {
+        app.focus_curve_open = false;
+    }
 }

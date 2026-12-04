@@ -23,6 +23,7 @@ zune-jpeg = "0.4"
 png = "0.17"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rfd = "0.15"
+rustfft = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.build-dependencies]

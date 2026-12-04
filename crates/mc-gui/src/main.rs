@@ -281,6 +281,10 @@ pub struct App {
     pub label_edits: HashMap<usize, (String, String)>,
     /// a focus search by hand, running (None) or done
     pub focusing: Option<Arc<Mutex<Option<Result<(f64, f64, usize), String>>>>>,
+    pub focus_curve_slot: Option<Arc<Mutex<Option<focus::Curve>>>>,
+    /// the last focus curve, shown in its window
+    pub focus_curve: Option<focus::Curve>,
+    pub focus_curve_open: bool,
     /// the selection whose map the arrows move by hand (Move map)
     pub nudging: Option<u32>,
     /// Settings: all of them (detailed) or the everyday ones (short)
@@ -464,6 +468,9 @@ impl App {
             objective_hint: None,
             label_edits: HashMap::new(),
             focusing: None,
+            focus_curve_slot: None,
+            focus_curve: None,
+            focus_curve_open: false,
             nudging: None,
             settings_full: false,
             scan_pick: None,
@@ -1919,7 +1926,7 @@ impl App {
                 let sc = &self.proj.scan;
                 // focus points set for this objective: z comes from them, the autofocus is off (the two would
                 // pull against each other)
-                focus::Settings { on: sc.autofocus && marks.is_empty(), drop: sc.focus_drop, max_um: sc.focus_max_um, settle_ms: 0.0, window_um: sc.focus_window_um, mode: sc.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective), marks, coarse_um: sc.focus_coarse_um, fine_um: sc.focus_fine_um, every: sc.focus_every, gate: sc.focus_gate, retries: sc.focus_retries, ask: sc.focus_ask }
+                focus::Settings { on: sc.autofocus && marks.is_empty(), drop: sc.focus_drop, max_um: sc.focus_max_um, settle_ms: 0.0, window_um: sc.focus_window_um, mode: sc.focus_mode, dof_um: focus::dof_um(&self.proj.optics_of(sel).objective), marks, coarse_um: sc.focus_coarse_um, fine_um: sc.focus_fine_um, every: sc.focus_every, gate: sc.focus_gate, retries: sc.focus_retries, ask: sc.focus_ask, metric: sc.focus_metric, k_cut: sc.k_cut(&self.proj.optics_of(sel).objective), z_motor_um: self.proj.step_um }
             },
             surface: Some(self.proj.path("surface.csv")),
             // the lattice's crosses steer the frames gently (MStitch 0.6.10+): where overlaps are sure (objects in
@@ -2610,7 +2617,7 @@ impl App {
                     let objective = self.proj.optics_of(&sel).objective.clone();
                     let lat = self.proj.sample().substrate_lattice.clone();
                     let amb = self.ambient.clone().unwrap_or_default();
-                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, &amb, lat.as_deref(), Some(&sel.rect)));
+                    self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, &amb, lat.as_deref(), Some(&sel.rect), (self.proj.scan.focus_metric, self.proj.scan.k_cut(&objective))));
                 }
             }
             if !open {
@@ -2730,7 +2737,7 @@ impl App {
         }
         if let (Some(item), Some(a)) = (run, ambient.as_ref()) {
             self.cal_runs.retain(|c| c.lock().unwrap().done.is_none());
-            self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, a, lattice.as_deref(), None));
+            self.cal_runs.push(scan::calibrate(&self.proj.scan.mstitch, &objective, &item, a, lattice.as_deref(), None, (self.proj.scan.focus_metric, self.proj.scan.k_cut(&objective))));
         }
         // a run just finished: the list again
         if self.cal_runs.iter().any(|c| c.lock().unwrap().done.is_some()) && !running {
@@ -2912,7 +2919,8 @@ impl App {
         }
     }
 
-    /// Find focus here, as a scan does (the steps out to +-100 um, then finer), and stay there.
+    /// Focus here: a curve from z - 50 um to z + 50 um in whole motor steps (approached from below), every
+    /// metric on every frame; the stage goes to the peak of the chosen metric and the curve is shown.
     pub fn focus_here(&mut self) {
         let Some(p) = self.link.stage_pos() else { return };
         if self.focusing.as_ref().is_some_and(|f| f.lock().unwrap().is_none()) {
@@ -2920,23 +2928,32 @@ impl App {
         }
         let link = self.link.clone();
         let sc = &self.proj.scan;
-        let s = focus::Settings { on: true, drop: 1.0, max_um: sc.focus_max_um, settle_ms: sc.settle_ms, window_um: sc.focus_window_um, mode: focus::Mode::Precise, dof_um: focus::dof_um(&self.proj.optics().objective), marks: vec![], coarse_um: sc.focus_coarse_um, fine_um: sc.focus_fine_um, every: sc.focus_every, gate: sc.focus_gate, retries: sc.focus_retries, ask: false };
-        let dir = self.proj.path("focus");
-        let surface = Some(self.proj.path("surface.csv"));
+        let ob = self.proj.optics().objective.clone();
+        let (metric, k, settle) = (sc.focus_metric, sc.k_cut(&ob), sc.settle_ms);
+        let step = if self.proj.step_um > 0.0 { self.proj.step_um } else { 1.0 / 0.18 };
         let out = Arc::new(Mutex::new(None));
         let o2 = out.clone();
+        let curve = Arc::new(Mutex::new(None));
+        let c2 = curve.clone();
         std::thread::spawn(move || {
-            let mut f = focus::Focus::new(s, &dir, surface, "by hand");
-            f.center = Some(p[2]);
-            let r = f.shot(&link, p[0], p[1], p[2], &|| false).map(|sh| (sh.z, sh.sharpness, sh.probes));
-            // the last probe may have been elsewhere in z: back to the sharpest
-            if let Ok((z, _, _)) = &r {
-                let _ = link.call(serde_json::json!({"cmd": "goto", "x": p[0], "y": p[1], "z": z}));
-            }
+            let r = focus::sweep_curve(&link, p[0], p[1], p[2], 50.0, step, metric, k, settle, &|| false);
+            let r = r.and_then(|c| {
+                let z = c.peak.unwrap_or(p[2]);
+                // onto the peak from below, as the curve was taken
+                link.call(serde_json::json!({"cmd": "goto", "x": p[0], "y": p[1], "z": z - 2.0 * step}))?;
+                link.call(serde_json::json!({"cmd": "goto", "x": p[0], "y": p[1], "z": z}))?;
+                let j = focus::Metric::ALL.iter().position(|m| *m == metric).unwrap_or(0);
+                let n = c.z.len();
+                let best = c.v[j].iter().cloned().fold(f64::MIN, f64::max);
+                let found = c.peak.is_some();
+                *c2.lock().unwrap() = Some(c);
+                if found { Ok((z, best, n)) } else { Err(format!("no peak within +-50 um ({n} frames): z left at {:.1}", p[2])) }
+            });
             *o2.lock().unwrap() = Some(r);
         });
         self.focusing = Some(out);
-        self.message = "looking for focus...".into();
+        self.focus_curve_slot = Some(curve);
+        self.message = "focus curve +-50 um...".into();
     }
 
     /// Move a selection's map by hand by `d` um on the stage: the last word is the operator's. A map moved by
@@ -3254,6 +3271,17 @@ impl eframe::App for App {
             self.told = Instant::now();
             self.tell_work();
         }
+        // a focus calibration's curve: drawn as the Focus button's is
+        let cal_curve = self.cal_runs.iter().find_map(|c| c.lock().unwrap().curve.take());
+        if let Some(c) = cal_curve {
+            self.focus_curve = Some(c);
+            self.focus_curve_open = true;
+        }
+        if let Some(c) = self.focus_curve_slot.as_ref().and_then(|c| c.lock().unwrap().take()) {
+            self.focus_curve = Some(c);
+            self.focus_curve_open = true;
+            self.focus_curve_slot = None;
+        }
         let done = self.focusing.as_ref().and_then(|f| f.lock().unwrap().take());
         {
             if let Some(r) = done {
@@ -3288,6 +3316,7 @@ impl eframe::App for App {
         self.gate_windows(ui.ctx());
         self.mstitch_calibration_window(ui.ctx());
         panels::goto_window(self, ui.ctx());
+        panels::focus_curve_window(self, ui.ctx());
         panels::notes_window(self, ui.ctx());
         panels::scan_picker(self, ui.ctx());
         panels::export_window(self, ui.ctx());
