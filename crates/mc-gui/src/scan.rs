@@ -179,6 +179,8 @@ pub struct Settings {
     /// the drawing for MStitch to find and name the crosses on the frames and solve every frame in the
     /// drawing's coordinates (reference/drawing.json)
     pub drawing: Option<DrawingRef>,
+    /// MStitch's quality limits changed in Settings: --param key=value
+    pub limits: Vec<String>,
 }
 
 /// The drawing for MStitch: which built-in drawing and its lattice, the part wanted (drawing um), and where
@@ -280,6 +282,7 @@ fn run_mstitch(s: &Settings, rect: &Rect, map: &Path, job: &Mutex<Job>) -> Resul
         .args([rect.x0, rect.y0, rect.x1, rect.y1].map(|v| format!("{v:.3}"))).arg("--out").arg(map)
         // the operator's focus points of this objective on this sample: MStitch's focus plane
         .args(["--blend", if s.blend { "on" } else { "off" }, "--crop", if s.crop { "on" } else { "off" }])
+        .args(&s.limits)
         .args(["--focus-metric", s.focus.metric.name(), "--hifrac-k", &format!("{:.4}", s.focus.k_cut), "--autofocus", if s.focus.on || !s.focus.marks.is_empty() { "on" } else { "off" }])
         .arg("--focus-points").args(s.focus.marks.iter().flat_map(|p| p.iter().map(|v| format!("{v:.3}"))))
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());

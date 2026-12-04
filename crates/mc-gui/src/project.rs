@@ -414,6 +414,9 @@ pub struct ScanSettings {
     /// hifrac's cut, cycles per binned pixel, per objective (0.15 when not set)
     #[serde(default)]
     pub hifrac_k: std::collections::BTreeMap<String, f64>,
+    /// MStitch's quality limits changed from their defaults (name -> value), passed as --param
+    #[serde(default)]
+    pub stitch_limits: std::collections::BTreeMap<String, f64>,
     /// a lab journal (PDF + Markdown) with every export
     #[serde(default = "yes")]
     pub journal: bool,
@@ -439,7 +442,29 @@ fn focus_max() -> f64 {
     100.0
 }
 
+/// MStitch's quality limits as Settings shows them: (name, label, default, min, max, step, decimals, help).
+pub const STITCH_LIMITS: [(&str, &str, f64, f64, f64, f64, usize, &str); 8] = [
+    ("target_um", "held-out crosses, um", 0.10, 0.02, 2.0, 0.005, 3, "rms of the crosses left out of the solve against the drawing: the stitch's accuracy"),
+    ("max_chi2", "pair residuals (chi2)", 25.0, 1.0, 400.0, 0.5, 1, "variance factor of the pairs against their ECC sigma; 25 = residuals 5x their sigma"),
+    ("max_pair_outliers", "pair outliers, part", 0.05, 0.0, 0.5, 0.005, 3, "share of overlaps thrown out as wrong"),
+    ("max_cross_outliers", "cross outliers, part", 0.05, 0.0, 0.5, 0.005, 3, "share of crosses thrown out as wrong"),
+    ("stability_um", "passes agree, um", 0.05, 0.005, 1.0, 0.005, 3, "two passes must place the frames the same within this"),
+    ("max_stage_scale_dev", "stage scale off, part", 0.03, 0.001, 0.2, 0.001, 3, "how far the stage's scale may be from the crosses' before its predictions are not trusted"),
+    ("max_A_change", "scale vs calibration, part", 0.002, 0.0002, 0.05, 0.0005, 4, "scale and rotation against the calibration (relative)"),
+    ("max_passes", "passes at most", 4.0, 1.0, 8.0, 1.0, 0, "whole passes over the region before it stops"),
+];
+
 impl ScanSettings {
+    /// --param arguments for MStitch: the limits changed from their defaults
+    pub fn limit_args(&self) -> Vec<String> {
+        let mut out = vec![];
+        for (k, v) in &self.stitch_limits {
+            out.push("--param".to_string());
+            out.push(if *k == "max_passes" { format!("{k}={}", v.round() as i64) } else { format!("{k}={v}") });
+        }
+        out
+    }
+
     /// hifrac's cut for this objective
     pub fn k_cut(&self, objective: &str) -> f64 {
         self.hifrac_k.get(objective).copied().unwrap_or(0.15)
@@ -448,7 +473,7 @@ impl ScanSettings {
 
 impl Default for ScanSettings {
     fn default() -> Self {
-        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, blend_seams: true, crop_rect: true, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, focus_metric: crate::focus::Metric::Hifrac, hifrac_k: Default::default(), journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
+        ScanSettings { overlap_quick: 0.25, overlap_quality: 0.5, blend_seams: true, crop_rect: true, settle_ms: 150.0, back_um: 20.0, mstitch: "python -m mstitch".into(), autofocus: true, focus_window_um: focus_window(), zscale_dz_um: zscale_dz(), quality_rounds: quality_rounds(), export_pad_um: export_pad(), export_transparency: 0, focus_drop: 0.8, focus_mode: crate::focus::Mode::Precise, focus_metric: crate::focus::Metric::Hifrac, hifrac_k: Default::default(), stitch_limits: Default::default(), journal: true, focus_max_um: 100.0, z_step_um: 5.0, focus_coarse_um: 0.0, focus_fine_um: 0.0, focus_every: 4, focus_gate: 0.8, focus_retries: 2, focus_ask: true, export_scale: 1, export_zip: false, export_dwg: false, export_name: String::new(), average_frames: average_frames(), accept_um: accept_um(), precise_v: 1 }
     }
 }
 

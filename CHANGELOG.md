@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.6
+- Settings: **Stitch limits** -- held-out crosses, pair residuals (chi2), pair and cross outliers, passes agree, stage scale off, scale vs calibration, passes at most; changed ones are kept in the project, shown yellow, each back to its default with one click, and passed to MStitch (2.1.7+).
+
 ## 0.15.5
 - Stitching shows the time left ("~m:ss left"), from the stitches before (seconds per frame, kept between sessions on this PC); a scan's bar adds the stitch to come ("+ stitch ~m:ss").
 - Reading a stitched map from disk has its own bar: tiles read of all, with the time left.

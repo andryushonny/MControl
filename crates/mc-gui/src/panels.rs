@@ -881,6 +881,34 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 });
             });
             ui.end_row();
+            ui.label(RichText::new("Stitch limits").strong()).on_hover_text("MStitch's checks of a stitch: beyond any of them the stitch is declined (or passed again); kept in the project");
+            ui.horizontal(|ui| {
+                if !app.proj.scan.stitch_limits.is_empty() && ui.small_button("all to defaults").clicked() {
+                    app.proj.scan.stitch_limits.clear();
+                    changed = true;
+                }
+            });
+            ui.end_row();
+            for (k, label, def, lo, hi, step, dec, help) in crate::project::STITCH_LIMITS {
+                let set = app.proj.scan.stitch_limits.contains_key(k);
+                ui.label(if set { RichText::new(label).color(Color32::from_rgb(250, 210, 120)) } else { RichText::new(label) }).on_hover_text(help);
+                ui.horizontal(|ui| {
+                    let mut v = app.proj.scan.stitch_limits.get(k).copied().unwrap_or(def);
+                    if ui.add(egui::DragValue::new(&mut v).speed(step).range(lo..=hi).fixed_decimals(dec)).on_hover_text(format!("{help}; default {def}")).changed() {
+                        if (v - def).abs() < step * 0.5 {
+                            app.proj.scan.stitch_limits.remove(k);
+                        } else {
+                            app.proj.scan.stitch_limits.insert(k.to_string(), v);
+                        }
+                        changed = true;
+                    }
+                    if set && ui.small_button(format!("{def}")).on_hover_text("back to the default").clicked() {
+                        app.proj.scan.stitch_limits.remove(k);
+                        changed = true;
+                    }
+                });
+                ui.end_row();
+            }
             ui.label("Focus metric");
             ui.horizontal(|ui| {
                 for m in crate::focus::Metric::ALL {
