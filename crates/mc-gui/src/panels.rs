@@ -45,16 +45,21 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             if ui.add(egui::Button::new(lt).selected(light > 0)).on_hover_text("F2: on / off (level in Settings)").clicked() {
                 app.toggle_light();
             }
-            let busy_f = app.focusing.is_some();
-            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("focus curve here: +-50 um in motor steps, the stage goes to the peak and the curve is drawn; by hand: . and , keys (Shift: x5)").clicked() {
-                app.focus_here();
-            }
+            // one button: Autofocus (green when on); its menu switches it or takes a focus curve here
             let af = app.proj.scan.autofocus;
-            let t = if af { RichText::new("Autofocus").color(Color32::from_rgb(140, 230, 140)) } else { RichText::new("Autofocus") };
-            if ui.add(egui::Button::new(t).selected(af)).on_hover_text(format!("autofocus during scans: {} (metric {}, its cut in Settings)", if af { "on" } else { "off" }, app.proj.scan.focus_metric.name())).clicked() {
-                app.proj.scan.autofocus = !af;
-                app.changed();
-            }
+            let busy_f = app.focusing.is_some();
+            let t = if busy_f { RichText::new("Focusing...") } else if af { RichText::new("Autofocus").color(Color32::from_rgb(140, 230, 140)) } else { RichText::new("Autofocus") };
+            ui.menu_button(t, |ui| {
+                if ui.button(if af { "Switch off" } else { "Switch on" }).on_hover_text(format!("autofocus during scans, now {} (metric {}, its cut in Settings)", if af { "on" } else { "off" }, app.proj.scan.focus_metric.name())).clicked() {
+                    app.proj.scan.autofocus = !af;
+                    app.changed();
+                    ui.close();
+                }
+                if ui.add_enabled(!busy_f, egui::Button::new("Focus curve")).on_hover_text("here: +-50 um in motor steps, the stage goes to the peak and the curve is drawn; by hand: . and , keys (Shift: x5)").clicked() {
+                    app.focus_here();
+                    ui.close();
+                }
+            });
             if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
                 app.link.send(json!({"cmd": "snap"}));
             }
