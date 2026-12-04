@@ -281,6 +281,8 @@ pub struct App {
     pub label_edits: HashMap<usize, (String, String)>,
     /// a focus search by hand, running (None) or done
     pub focusing: Option<Arc<Mutex<Option<Result<(f64, f64, usize), String>>>>>,
+    /// MStitch's flat (objective, room light, file time) for the live picture, when the project has none
+    pub mstitch_flat: Option<((String, String, Option<std::time::SystemTime>), Option<Arc<flat::Flat>>)>,
     pub focus_curve_slot: Option<Arc<Mutex<Option<focus::Curve>>>>,
     /// the last focus curve, shown in its window
     pub focus_curve: Option<focus::Curve>,
@@ -468,6 +470,7 @@ impl App {
             objective_hint: None,
             label_edits: HashMap::new(),
             focusing: None,
+            mstitch_flat: None,
             focus_curve_slot: None,
             focus_curve: None,
             focus_curve_open: false,
@@ -527,7 +530,8 @@ impl App {
             fit: false,
         };
         app.fit = app.proj.sample().extent().is_some();
-        app.link.state.lock().unwrap().look = Some((app.proj.optics().clone(), app.proj.wb));
+        let o = app.look_optics();
+        app.link.state.lock().unwrap().look = Some((o, app.proj.wb));
         // the queue as it was (closed or crashed): scans cut short go first again, and the queue waits for Resume
         app.queue = app.proj.queue.clone();
         app.paused = app.proj.queue_paused;
@@ -553,7 +557,29 @@ impl App {
 
     pub fn changed(&mut self) {
         self.dirty = true;
-        self.link.state.lock().unwrap().look = Some((self.proj.optics().clone(), self.proj.wb));
+        let o = self.look_optics();
+        self.link.state.lock().unwrap().look = Some((o, self.proj.wb));
+    }
+
+    /// The optics the live picture and the preview are drawn with: the project's, and when it has no flat of
+    /// its own, MStitch's flat for this objective and room light (the one its scans use). Read once per file
+    /// change.
+    pub fn look_optics(&mut self) -> geom::Optics {
+        let mut o = self.proj.optics().clone();
+        if o.flat.is_some() {
+            return o;
+        }
+        let Some(amb) = self.ambient.clone() else { return o };
+        let ob = o.objective.to_lowercase();
+        let file = flat::mstitch_calib_dir().join(&ob).join(format!("flat@{amb}.npz"));
+        let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let key = (ob.clone(), amb.clone(), stamp);
+        if self.mstitch_flat.as_ref().map(|c| &c.0) != Some(&key) {
+            let f = stamp.and_then(|_| flat::Flat::from_mstitch(&ob, &amb).ok()).map(Arc::new);
+            self.mstitch_flat = Some((key, f));
+        }
+        o.flat = self.mstitch_flat.as_ref().and_then(|c| c.1.clone());
+        o
     }
 
     /// New white balance: the maps are loaded again with it (they are balanced when loaded).
@@ -2537,6 +2563,8 @@ impl App {
             if let Some(a) = chosen {
                 self.ambient = Some(a.to_string());
                 self.act("room light", json!({"ambient": a}));
+                // the live picture gets MStitch's flat of this light
+                self.changed();
             }
         }
         if let Some(id) = self.lattice_ask {
@@ -3291,6 +3319,14 @@ impl eframe::App for App {
         if self.told.elapsed().as_secs_f64() >= 2.0 {
             self.told = Instant::now();
             self.tell_work();
+            // a new MStitch flat (calibrated just now) reaches the live picture
+            if self.proj.optics().flat.is_none() {
+                let before = self.mstitch_flat.as_ref().map(|c| c.0.clone());
+                let _ = self.look_optics();
+                if self.mstitch_flat.as_ref().map(|c| c.0.clone()) != before {
+                    self.changed();
+                }
+            }
         }
         // a focus calibration's curve: drawn as the Focus button's is
         let cal_curve = self.cal_runs.iter().find_map(|c| c.lock().unwrap().curve.take());

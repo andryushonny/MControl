@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.4
+- The live picture and the preview of a scan are corrected by MStitch's flat (and dark level) of the objective in this room light, when the project has no flat of its own: no more dark frame corners on the preview. A flat calibrated anew is taken within 2 s.
+
 ## 0.15.3
 - Focus curve: the mean of at least 4 frames at every height (Settings: Frames averaged, if more); one frame's noise hid the peak. MStitch 2.1.4 averages its focus curves too; focus points far from the region are left out and points not surrounding it no longer refuse the scan (MStitch 2.1.3).
 

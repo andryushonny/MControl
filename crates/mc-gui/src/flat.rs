@@ -227,6 +227,70 @@ impl Flat {
         Ok(Flat { w, h: hh, step, gw, gh, g, min: h["min"].as_f64().unwrap_or(0.0) as f32, dark })
     }
 
+    /// MStitch's flat of an objective in a room light (its calibration, kept on this PC), for the live picture
+    /// and the preview when the project has no flat of its own. Its grid (8 px cells per Bayer plane, planes
+    /// (0,0) (0,1) (1,0) (1,1)) is brought to this one's (4 px cells), each plane mean 1; its dark frame gives
+    /// the dark level per plane.
+    pub fn from_mstitch(objective: &str, ambient: &str) -> Result<Flat, String> {
+        let dir = mstitch_calib_dir().join(objective.to_lowercase());
+        let flat = read_npz(&dir.join(format!("flat@{ambient}.npz")))?;
+        let (small, sshape) = flat.get("small").ok_or("flat: no 'small'")?;
+        let (shape, _) = flat.get("shape").ok_or("flat: no 'shape'")?;
+        let (h, w) = (shape[0] as usize, shape[1] as usize);
+        if sshape.len() != 3 || sshape[0] != 4 {
+            return Err("flat: not 4 Bayer planes".into());
+        }
+        let (sh, sw) = (sshape[1], sshape[2]);
+        let (pw, ph) = (w / 2, h / 2);
+        let (gw, gh) = (pw / CELL, ph / CELL);
+        let mut g = vec![0f32; 4 * gw * gh];
+        for p in 0..4 {
+            for gj in 0..gh {
+                // the centre of this cell in the small grid's coordinates (8 px cells)
+                let fy = (((gj * CELL) as f32 + (CELL as f32 - 1.0) / 2.0) - 3.5) / 8.0;
+                let j0 = (fy.floor().max(0.0) as usize).min(sh - 1);
+                let j1 = (j0 + 1).min(sh - 1);
+                let ay = (fy - j0 as f32).clamp(0.0, 1.0);
+                for gi in 0..gw {
+                    let fx = (((gi * CELL) as f32 + (CELL as f32 - 1.0) / 2.0) - 3.5) / 8.0;
+                    let i0 = (fx.floor().max(0.0) as usize).min(sw - 1);
+                    let i1 = (i0 + 1).min(sw - 1);
+                    let ax = (fx - i0 as f32).clamp(0.0, 1.0);
+                    let v = |j: usize, i: usize| small[(p * sh + j) * sw + i] as f32;
+                    let top = v(j0, i0) + (v(j0, i1) - v(j0, i0)) * ax;
+                    let bot = v(j1, i0) + (v(j1, i1) - v(j1, i0)) * ax;
+                    g[(p * gh + gj) * gw + gi] = top + (bot - top) * ay;
+                }
+            }
+            let n = gw * gh;
+            let plane = &mut g[p * n..(p + 1) * n];
+            let mean = plane.iter().sum::<f32>() / n as f32;
+            if mean > 0.0 {
+                plane.iter_mut().for_each(|v| *v /= mean);
+            }
+        }
+        let min = g.iter().cloned().fold(f32::MAX, f32::min);
+        let mut dark = vec![0f32; 4];
+        if let Ok(d) = read_npz(&dir.join(format!("dark@{ambient}.npz"))) {
+            if let (Some((dv, ds)), Some((sc, _))) = (d.get("dark"), d.get("scale")) {
+                if ds.len() == 2 && ds[0] == h && ds[1] == w {
+                    let k = sc.first().copied().unwrap_or(1.0).max(1e-9);
+                    for (p, (dy, dx)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
+                        let (mut a, mut n) = (0f64, 0f64);
+                        for y in (dy..h).step_by(2) {
+                            for x in (dx..w).step_by(2) {
+                                a += dv[y * w + x];
+                                n += 1.0;
+                            }
+                        }
+                        dark[p] = (a / n.max(1.0) / k) as f32;
+                    }
+                }
+            }
+        }
+        Ok(Flat { w, h, step: 2, gw, gh, g, min, dark })
+    }
+
     /// For MStitch: no flat of its own (its frames are corrected already): ones, at quarter size (level 2).
     pub fn write_ones(path: &Path, w: usize, h: usize) -> Result<(), String> {
         let (w, h) = (w / 4, h / 4);
@@ -403,6 +467,30 @@ fn run(link: &Link, o: &Optics, settle_ms: f64, back_um: f64, st: &Mutex<Job>) -
 }
 
 #[cfg(test)]
+mod mstitch_tests {
+    #[test]
+    fn reads_mstitch_flat() {
+        let d = std::env::temp_dir().join("mcflat_test");
+        let c = d.join("calib").join("10x");
+        let _ = std::fs::create_dir_all(&c);
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../mstitch/mstitch/defaults/10x");
+        if !src.join("flat@dark.npz").exists() {
+            return;
+        }
+        for f in ["flat@dark.npz", "dark@dark.npz"] {
+            std::fs::copy(src.join(f), c.join(f)).unwrap();
+        }
+        std::env::set_var("MSTITCH_HOME", &d);
+        let f = super::Flat::from_mstitch("10x", "dark").unwrap();
+        let n = f.gw * f.gh;
+        let mean = f.g[..n].iter().sum::<f32>() / n as f32;
+        assert!((mean - 1.0).abs() < 1e-3 && f.min > 0.2 && f.min < 1.0, "{f:?} min {}", f.min);
+        assert!(f.w > 1000 && f.dark.iter().all(|v| *v >= 0.0));
+        eprintln!("{f:?} min {:.3} dark {:?}", f.min, f.dark);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -453,4 +541,50 @@ mod tests {
         assert_eq!(g.g, f.g);
         assert_eq!(g.dark, f.dark);
     }
+}
+
+
+/// Where MStitch keeps its calibrations (as its config.data_dir): MSTITCH_HOME, else %LOCALAPPDATA%\MStitch,
+/// else ~/.mstitch; then "calib".
+pub fn mstitch_calib_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("MSTITCH_HOME").map(std::path::PathBuf::from).or_else(|| {
+        if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("MStitch")) } else { None }
+    }).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".mstitch"));
+    base.join("calib")
+}
+
+/// The arrays of a NumPy .npz (zip of .npy): name -> (values as f64, shape). Little-endian f4, f8, u2, i8, u1.
+pub fn read_npz(path: &Path) -> Result<std::collections::HashMap<String, (Vec<f64>, Vec<usize>)>, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+    let mut out = std::collections::HashMap::new();
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).map_err(|e| e.to_string())?;
+        let name = e.name().trim_end_matches(".npy").to_string();
+        let mut b = vec![];
+        e.read_to_end(&mut b).map_err(|e| e.to_string())?;
+        if b.len() < 10 || &b[..6] != b"\x93NUMPY" {
+            continue;
+        }
+        let (hl, off) = if b[6] == 1 { (u16::from_le_bytes([b[8], b[9]]) as usize, 10) } else { (u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as usize, 12) };
+        let head = String::from_utf8_lossy(&b[off..off + hl]).to_string();
+        let descr = head.split("'descr':").nth(1).and_then(|t| t.split('\'').nth(1)).unwrap_or("").to_string();
+        let shape: Vec<usize> = head.split("'shape':").nth(1).and_then(|t| t.split('(').nth(1)).and_then(|t| t.split(')').next())
+            .map(|t| t.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+        if head.contains("'fortran_order': True") {
+            continue;
+        }
+        let d = &b[off + hl..];
+        let v: Vec<f64> = match descr.as_str() {
+            "<f4" => d.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect(),
+            "<f8" => d.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect(),
+            "<u2" => d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as f64).collect(),
+            "<i8" => d.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap()) as f64).collect(),
+            "|u1" => d.iter().map(|x| *x as f64).collect(),
+            _ => continue,
+        };
+        out.insert(name, (v, shape));
+    }
+    Ok(out)
 }
