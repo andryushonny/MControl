@@ -136,6 +136,8 @@ pub struct Job {
     pub stitch_at: Option<Instant>,
     /// MStitch's last quality numbers (held-out crosses, chi2, outliers, fails)
     pub quality: Option<Value>,
+    /// MStitch's summary window opened (the stitch itself ended then; the rest is the operator's)
+    pub summary_at: Option<Instant>,
 }
 
 impl Job {
@@ -241,6 +243,7 @@ pub fn start(link: Arc<Link>, selection: u32, mode: Mode, rect: Rect, s: Setting
         ask: None,
         scan_s: None,
         stitch_at: None,
+        summary_at: None,
         quality: None,
     }));
     let j2 = job.clone();
@@ -318,6 +321,7 @@ fn run_mstitch(s: &Settings, rect: &Rect, map: &Path, job: &Mutex<Job>) -> Resul
                 }
             }
             "quality" => j.quality = Some(e["quality"].clone()),
+            "summary" => j.summary_at = Some(Instant::now()),
             "failed" | "refused" => failed = Some(msg.clone()),
             _ => {}
         }

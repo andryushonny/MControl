@@ -1823,7 +1823,9 @@ impl App {
             if matches!(jb.phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped) {
                 if let (scan::Phase::Done, Some(t)) = (&jb.phase, jb.stitch_at) {
                     if jb.done > 0 {
-                        let x = t.elapsed().as_secs_f64() / jb.done as f64;
+                        // up to the summary window: the operator's time there is not the stitch's
+                        let end = jb.summary_at.map(|s| s.duration_since(t).as_secs_f64()).unwrap_or_else(|| t.elapsed().as_secs_f64());
+                        let x = end / jb.done as f64;
                         // the first real stitch replaces the guess outright; later ones are averaged in
                         self.stitch_per_frame = if self.stitch_learned { 0.6 * self.stitch_per_frame + 0.4 * x } else { x };
                         self.stitch_learned = true;

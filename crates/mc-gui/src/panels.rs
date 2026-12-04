@@ -247,6 +247,9 @@ pub fn job_rows(app: &App) -> Vec<JobRow> {
                     paused: j.pause,
                 });
             }
+            crate::scan::Phase::Stitching if j.summary_at.is_some() => {
+                out.push(JobRow { label: format!("stitch {}", name(j.selection)), frac: 1.0, numbers: "done".into(), detail: "waiting for you: confirm or decline in MStitch's Summary window (it may be behind this one)".into(), paused: false });
+            }
             crate::scan::Phase::Stitching => {
                 let label = format!("stitch {}", name(j.selection));
                 let expect = (j.done.max(1) as f64 * app.stitch_per_frame).max(1.0);

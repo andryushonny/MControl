@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.8
+- The stitch's time ends when MStitch opens its Summary window (2.1.11+): the bar then says "waiting for you: confirm or decline", and the operator's time there no longer counts into the next estimate.
+
 ## 0.15.7
 - mc-server: the camera is waited for one exposure and a half (at least 200 ms): with a long exposure the log no longer fills with "E503 CameraGetImageBuffer: SDK code -12" (a timeout) on every frame, and the camera is reopened only after 3 s plus three exposures without a frame.
 
