@@ -161,15 +161,19 @@ A 10× frame is about 1 mm wide with 0.43 µm pixels; a stage is repeatable to a
 
 | Source of error | What it would do | What we do |
 |---|---|---|
-| **Stage repeatability, backlash** | frames a few µm off | every frame is approached from the same side and taken only when still; its position is then **measured from the picture**: each overlapping pair is registered (FFT phase correlation, then normalised cross-correlation to a tenth of a pixel), and all frames are placed at once by least squares, so no error builds up along a row |
-| **Lens distortion** | straight lines bent, up to several px at the frame edges | k1, k2, k3 and decentering p1, p2 measured once per objective; every frame is made straight before stitching |
+| **Stage repeatability, backlash** | frames a few µm off | every frame is approached from the same side and taken only when still; its position is then **measured from the picture**: each overlapping pair is registered (filtered FFT phase correlation, then ECC (brightness-invariant) to a few hundredths of a pixel), and all frames are placed at once by least squares, so no error builds up along a row |
+| **Lens distortion** | straight lines bent, up to several px at the frame edges | a 5th-order polynomial field (its affine part left to the solve) measured once per objective; every frame is made straight before stitching |
 | **Scale error, focus** | a map a few hundred ppm too large or small; a frame further out of focus is larger | the drawing's cross pitch (200 or 90 µm, exact by lithography) is the ruler: the crosses pin the solve (anchors) and the remaining scale is measured and corrected (*Correct µm/px*); *Scale vs focus* brings every frame to one scale |
 | **Brightness** | seams visible as steps | flat field per objective; each frame's gain evened out against its neighbours (a plane per colour, least squares); seams feathered over 40 px |
 | **Seams through objects** | a flake or a cross cut in two, its parts from two frames | objects are found first; each is taken whole from the one frame that holds it nearest its centre, and seams run only through the quiet background |
 | **Map against the drawing** | a lattice a little turned, off far from the signed crosses, or mirrored | every cross is found on the map and the lattice is fitted through all of them; the lattice's hand is checked against the drawing's numbers; each exported square is warped between its **own four real crosses**, so each cross lands exactly on its place in the drawing |
 | **Unlucky frame grid** | a seam right through an important object | quality scans in rounds with different grid shifts, overlap and order; the best round by all metrics is kept, and every round is saved to `rounds.csv` for tuning |
 
-The result on a real chip (Optical 30 × 30, 200 µm, 56 squares; each cross's place on the photos measured against the drawing): **mean offset (−0.01, +0.08) µm, 0.43 µm rms, 0.8 µm at most**, about one pixel. The largest error is about what pure random noise gives for 100 crosses, so there is no outlier and no systematic shift left.
+![A real 10× map: the e-beam lattice fitted through 86 crosses, residuals ×300](docs/img/real-lattice.png)
+
+A real 10× map (E-beam 56 × 56, 90 µm; 25 frames, 1.0 × 0.73 mm): the lattice fitted through all 86 crosses has a pitch of **90.000 × 90.004 µm** against 90.000 in the drawing, axes at 89.9997°. The crosses held out of the solve land **0.08 µm rms** from the drawing (all crosses 0.07 µm rms, 0.21 µm at most), a fifth of a pixel. The stage alone would have made the pitch 88.57 µm: its own scale is 1.6 % off, and the crosses take it out.
+
+An earlier result on a real chip (Optical 30 × 30, 200 µm, 56 squares; each cross's place on the photos measured against the drawing): **mean offset (−0.01, +0.08) µm, 0.43 µm rms, 0.8 µm at most**, about one pixel. The largest error is about what pure random noise gives for 100 crosses, so there is no outlier and no systematic shift left.
 
 ## The drawing for AutoCAD
 
