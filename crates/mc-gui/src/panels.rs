@@ -242,7 +242,7 @@ pub fn job_rows(app: &App) -> Vec<JobRow> {
                 out.push(JobRow {
                     label: format!("{} scan {}", j.mode.label(), name(j.selection)),
                     frac: j.done as f32 / j.total.max(1) as f32,
-                    numbers: format!("{}/{}  {}", j.done, j.total, mmss(left)),
+                    numbers: format!("{}/{}  {}  + stitch ~{}", j.done, j.total, mmss(left), mmss(j.total as f64 * app.stitch_per_frame)),
                     detail: format!("{:.2} s/frame{live}", app.sec_per_frame),
                     paused: j.pause,
                 });
@@ -251,10 +251,20 @@ pub fn job_rows(app: &App) -> Vec<JobRow> {
                 let label = format!("stitch {}", name(j.selection));
                 let expect = (j.done.max(1) as f64 * app.stitch_per_frame).max(1.0);
                 let last = j.log.last().cloned().unwrap_or_default();
-                out.push(JobRow { label, frac: (t / expect).min(0.95) as f32, numbers: mmss(t), detail: format!("MStitch: {}", last.chars().take(90).collect::<String>()), paused: false });
+                // the time left, from the stitches before (per frame); a first stitch has only a guess
+                let left = if t < expect { format!("~{} left", mmss(expect - t)) } else { "longer than usual".into() };
+                let sure = if app.stitch_learned { "" } else { " (first stitch: rough guess)" };
+                out.push(JobRow { label, frac: (t / expect).min(0.95) as f32, numbers: format!("{}  {left}", mmss(t)), detail: format!("expected ~{}{sure}; MStitch: {}", mmss(expect), last.chars().take(80).collect::<String>()), paused: false });
             }
             _ => {}
         }
+    }
+    // maps being read from disk (after a stitch, or opening a project): how far, and the time left
+    for (dir, done, total, since) in crate::scan::LOADING.lock().unwrap().iter() {
+        let t = since.elapsed().as_secs_f64();
+        let left = if *done > 0 { format!("~{} left", mmss(t / *done as f64 * (*total - *done) as f64)) } else { "...".into() };
+        let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        out.push(JobRow { label: format!("loading map {name}"), frac: *done as f32 / (*total).max(1) as f32, numbers: format!("{done}/{total} tiles  {left}"), detail: format!("reading the stitched map from disk, {}", mmss(t)), paused: false });
     }
     out
 }

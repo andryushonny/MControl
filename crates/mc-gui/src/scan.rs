@@ -547,6 +547,16 @@ pub fn load_map(dir: &Path) -> Result<(Rgb, Affine, f64), String> {
 
 /// The map with at most `max_px` pixels: a larger one is read at half, a quarter... of its resolution (each tile
 /// halved as it is read). Returns also that factor (1: every pixel); `to_stage` is the full map's.
+/// Maps being read from disk: (folder, tiles read, tiles in all, since when), for a progress bar with the time left.
+pub static LOADING: Mutex<Vec<(PathBuf, usize, usize, Instant)>> = Mutex::new(Vec::new());
+
+struct LoadingEntry(PathBuf);
+impl Drop for LoadingEntry {
+    fn drop(&mut self) {
+        LOADING.lock().unwrap().retain(|e| e.0 != self.0);
+    }
+}
+
 pub fn load_map_max(dir: &Path, max_px: usize) -> Result<(Rgb, Affine, f64, usize), String> {
     let (fw, fh, to_stage, umpp, m) = load_manifest(dir)?;
     let mut div = 1usize;
@@ -555,7 +565,13 @@ pub fn load_map_max(dir: &Path, max_px: usize) -> Result<(Rgb, Affine, f64, usiz
     }
     let (w, h) = ((fw / div).max(1), (fh / div).max(1));
     let mut img = Rgb::new(w, h);
-    for t in m["tiles"].as_array().ok_or("manifest: tiles")? {
+    let tiles = m["tiles"].as_array().ok_or("manifest: tiles")?;
+    LOADING.lock().unwrap().push((dir.to_path_buf(), 0, tiles.len(), Instant::now()));
+    let _gone = LoadingEntry(dir.to_path_buf());
+    for (n, t) in tiles.iter().enumerate() {
+        if let Some(e) = LOADING.lock().unwrap().iter_mut().find(|e| e.0 == dir) {
+            e.1 = n;
+        }
         let mut tile = pixels::read_png(&dir.join(t["file"].as_str().unwrap_or("")))?;
         let mut d = 1;
         while d < div {

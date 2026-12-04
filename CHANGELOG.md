@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.5
+- Stitching shows the time left ("~m:ss left"), from the stitches before (seconds per frame, kept between sessions on this PC); a scan's bar adds the stitch to come ("+ stitch ~m:ss").
+- Reading a stitched map from disk has its own bar: tiles read of all, with the time left.
+
 ## 0.15.4
 - The live picture and the preview of a scan are corrected by MStitch's flat (and dark level) of the objective in this room light, when the project has no flat of its own: no more dark frame corners on the preview. A flat calibrated anew is taken within 2 s.
 

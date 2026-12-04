@@ -263,6 +263,8 @@ pub struct App {
     pub sec_per_frame: f64,
     /// stitching seconds per frame, learned (for its progress bar)
     pub stitch_per_frame: f64,
+    /// stitch_per_frame comes from a real stitch (kept between sessions), not the first guess
+    pub stitch_learned: bool,
     pub queue_open: bool,
     /// camera settings being edited (exposure ms, gain); None: show what the camera has
     pub cam_edit: Option<(f64, f64)>,
@@ -458,8 +460,9 @@ impl App {
             queue: vec![],
             paused: true,
             wait_objective: None,
-            sec_per_frame: 0.6,
-            stitch_per_frame: 0.1,
+            sec_per_frame: timing_load().0,
+            stitch_per_frame: timing_load().1,
+            stitch_learned: timing_load().2,
             queue_open: false,
             cam_edit: None,
             auto_exposure: false,
@@ -1809,6 +1812,7 @@ impl App {
                 let t = jb.started.elapsed().as_secs_f64();
                 jb.scan_s = Some(t);
                 self.sec_per_frame = 0.7 * self.sec_per_frame + 0.3 * t / jb.done as f64;
+                timing_save(self.sec_per_frame, self.stitch_per_frame);
             }
             if let Some(q) = jb.ask.take() {
                 asked = Some(q);
@@ -1819,7 +1823,11 @@ impl App {
             if matches!(jb.phase, scan::Phase::Done | scan::Phase::Failed(_) | scan::Phase::Stopped) {
                 if let (scan::Phase::Done, Some(t)) = (&jb.phase, jb.stitch_at) {
                     if jb.done > 0 {
-                        self.stitch_per_frame = 0.6 * self.stitch_per_frame + 0.4 * t.elapsed().as_secs_f64() / jb.done as f64;
+                        let x = t.elapsed().as_secs_f64() / jb.done as f64;
+                        // the first real stitch replaces the guess outright; later ones are averaged in
+                        self.stitch_per_frame = if self.stitch_learned { 0.6 * self.stitch_per_frame + 0.4 * x } else { x };
+                        self.stitch_learned = true;
+                        timing_save(self.sec_per_frame, self.stitch_per_frame);
                     }
                 }
                 finished.push(k);
@@ -3463,4 +3471,31 @@ impl Default for AeOnce {
     fn default() -> Self {
         AeOnce { seq: 0, asked: None, at: std::time::Instant::now(), steps: 0 }
     }
+}
+
+
+/// How long scans and stitches took per frame, kept between sessions (%LOCALAPPDATA%\MControl\timing.json):
+/// the time left of a stitch is estimated from the ones before.
+fn timing_file() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("MControl").join("timing.json")
+}
+
+fn timing_load() -> (f64, f64, bool) {
+    let v: serde_json::Value = std::fs::read(timing_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let spf = v["sec_per_frame"].as_f64().filter(|x| *x > 0.0).unwrap_or(1.0);
+    match v["stitch_per_frame"].as_f64().filter(|x| *x > 0.0) {
+        Some(x) => (spf, x, true),
+        None => (spf, 0.5, false),
+    }
+}
+
+fn timing_save(sec_per_frame: f64, stitch_per_frame: f64) {
+    let f = timing_file();
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, serde_json::json!({"sec_per_frame": sec_per_frame, "stitch_per_frame": stitch_per_frame}).to_string());
 }
