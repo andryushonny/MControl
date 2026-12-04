@@ -2526,15 +2526,13 @@ impl App {
             egui::Window::new("Room light now").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label("What is the light in the room for this session? The dark frames, the flat and the exposure of this light are used for the scans (and made for it, when missing).");
                 ui.add_space(6.0);
-                if ui.button("Dark").clicked() {
-                    chosen = Some("dark");
-                }
-                if ui.button("White light").clicked() {
-                    chosen = Some("white");
-                }
-                if ui.button("Yellow light (clean zone)").clicked() {
-                    chosen = Some("yellow");
-                }
+                ui.horizontal(|ui| {
+                    for (label, a) in [("Dark", "dark"), ("White light", "white"), ("Yellow light", "yellow")] {
+                        if ui.add(egui::Button::new(label).min_size(egui::vec2(110.0, 28.0))).clicked() {
+                            chosen = Some(a);
+                        }
+                    }
+                });
             });
             if let Some(a) = chosen {
                 self.ambient = Some(a.to_string());
@@ -2916,6 +2914,27 @@ impl App {
                 watch::Hint::Objective(o) => (format!("The picture looks like {o} now, the program has {}.", now.objective), Some(o)),
                 watch::Hint::Changed => (format!("The picture changed while the stage stood still. Objective changed? The program has {}.", now.objective), None),
             }).map(|(t, o)| (t, o, Instant::now()));
+        }
+    }
+
+    /// Open (or make, in an empty folder) a project and start a new session in it.
+    pub fn load_project(&mut self, f: &std::path::Path) {
+        match project::Project::open(f) {
+            Ok(p) => {
+                self.proj = p;
+                // a new session: the room light is asked again
+                self.ambient = None;
+                self.forget_maps();
+                self.thumbs.clear();
+                self.queue = self.proj.queue.clone();
+                self.paused = self.proj.queue_paused || !self.proj.running.is_empty();
+                if let Some(v) = self.proj.view.clone() {
+                    self.apply_view(&v);
+                }
+                self.queue_sig = self.queue_signature();
+                self.act("project opened", serde_json::json!({}));
+            }
+            Err(e) => self.message = e,
         }
     }
 

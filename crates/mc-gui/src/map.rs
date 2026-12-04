@@ -137,7 +137,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for s in sample.selections.iter().rev() {
         selection(&painter, &view, s, app.focus == Some(s.id), &app.proj.tags);
     }
-    live(app, &ctx, &painter, &view, &mut budget);
+    // the camera's live picture only while exploring: over a map being selected, signed or pointed it hides it
+    if app.tool == Tool::Explore {
+        live(app, &ctx, &painter, &view, &mut budget);
+    }
     focus_marks(app, &painter, &view, resp.hover_pos().map(|h| view.to_stage(h)));
     // a corner of the substrate found: its two edges, red and blue, for the operator to say which runs left-right
     if let Some((_, c)) = &app.corner {
@@ -169,11 +172,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for c in sample.crosses.iter().filter(|c| sample.cross_active(c)) {
         let p = view.to_screen(c.at);
         painter.circle_stroke(p, 7.0, Stroke::new(2.0, Color32::from_rgb(255, 60, 60)));
-        let (t, col) = match c.label {
-            Some(l) => (format!("{},{}", l[0], l[1]), Color32::from_rgb(255, 90, 90)),
-            None => ("?".to_string(), Color32::from_gray(200)),
-        };
-        painter.text(p + egui::vec2(9.0, -9.0), Align2::LEFT_BOTTOM, t, FontId::monospace(12.0), col);
+        // a signed cross's numbers are the square's, in its top left corner: written once, there
+        if c.label.is_none() {
+            painter.text(p + egui::vec2(9.0, -9.0), Align2::LEFT_BOTTOM, "?", FontId::monospace(12.0), Color32::from_gray(200));
+        }
     }
     if let Some(p) = stage {
         let s = view.to_screen([p[0], p[1]]);

@@ -28,29 +28,7 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             ui.separator();
-            // what is used at the microscope, in that order: light, focus, a frame, a place
-            let (light, _, _) = app.link.lamps();
-            let lt = if light > 0 { RichText::new(format!("Light {light}")).color(Color32::from_rgb(250, 220, 120)) } else { RichText::new("Light off") };
-            if ui.button(lt).on_hover_text("F2: on / off (level in Settings)").clicked() {
-                app.toggle_light();
-            }
-            let busy_f = app.focusing.is_some();
-            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("focus curve here: +-50 um in motor steps, the stage goes to the peak and the curve is drawn; by hand: . and , keys (Shift: x5)").clicked() {
-                app.focus_here();
-            }
-            let af = app.proj.scan.autofocus;
-            let t = if af { RichText::new(format!("AF {}", app.proj.scan.focus_metric.name())).color(Color32::from_rgb(140, 230, 140)) } else { RichText::new("AF off") };
-            if ui.add(egui::Button::new(t).selected(af)).on_hover_text("autofocus during scans: on / off (metric and its cut in Settings)").clicked() {
-                app.proj.scan.autofocus = !af;
-                app.changed();
-            }
-            if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
-                app.link.send(json!({"cmd": "snap"}));
-            }
-            if ui.add(egui::Button::new(with_key("Go to", app.keys.text(crate::keys::Act::GoTo))).selected(app.goto_open)).on_hover_text("type x, y (z) and move the stage there").clicked() {
-                app.open_goto();
-            }
-            ui.separator();
+            // the microscope: objective, light, focus, a frame, calibration, a place
             ui.label("Objective");
             let names: Vec<String> = app.proj.objectives.iter().map(|o| o.objective.clone()).collect();
             let mut cur = app.proj.optics().objective.clone();
@@ -61,6 +39,31 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
             }).response.on_hover_text("the objective on the microscope now");
             if cur != app.proj.optics().objective {
                 app.objective_changed(&cur);
+            }
+            let (light, _, _) = app.link.lamps();
+            let lt = if light > 0 { RichText::new(format!("Light {light}")).color(Color32::from_rgb(250, 220, 120)) } else { RichText::new("Light") };
+            if ui.add(egui::Button::new(lt).selected(light > 0)).on_hover_text("F2: on / off (level in Settings)").clicked() {
+                app.toggle_light();
+            }
+            let busy_f = app.focusing.is_some();
+            if ui.add_enabled(!busy_f, egui::Button::new(if busy_f { "Focusing..." } else { "Focus" })).on_hover_text("focus curve here: +-50 um in motor steps, the stage goes to the peak and the curve is drawn; by hand: . and , keys (Shift: x5)").clicked() {
+                app.focus_here();
+            }
+            let af = app.proj.scan.autofocus;
+            let t = if af { RichText::new("Autofocus").color(Color32::from_rgb(140, 230, 140)) } else { RichText::new("Autofocus") };
+            if ui.add(egui::Button::new(t).selected(af)).on_hover_text(format!("autofocus during scans: {} (metric {}, its cut in Settings)", if af { "on" } else { "off" }, app.proj.scan.focus_metric.name())).clicked() {
+                app.proj.scan.autofocus = !af;
+                app.changed();
+            }
+            if ui.button("Snap").on_hover_text("one frame, kept in the preview").clicked() {
+                app.link.send(json!({"cmd": "snap"}));
+            }
+            if ui.add(egui::Button::new("Calibration").selected(app.mcal_open)).on_hover_text("MStitch's calibrations of the objective on the microscope (All: every missing one in order); kept on this PC for every project").clicked() {
+                app.mcal_open = !app.mcal_open;
+                app.mcal_status = None;
+            }
+            if ui.add(egui::Button::new(with_key("Go to", app.keys.text(crate::keys::Act::GoTo))).selected(app.goto_open)).on_hover_text("type x, y (z) and move the stage there").clicked() {
+                app.open_goto();
             }
             ui.separator();
             if ui.add(egui::Button::new("Export").selected(app.export_open)).on_hover_text("the ticked selections cut along the lattice into a drawing (DXF) with its pictures").clicked() {
@@ -132,34 +135,26 @@ pub fn top(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Calibration").on_hover_text("MStitch's calibrations of the objective on the microscope (All: every missing one in order); kept on this PC for every project").clicked() {
-                    app.mcal_open = !app.mcal_open;
-                    app.mcal_status = None;
-                }
                 if ui.button("Settings").clicked() {
                     app.settings_open = !app.settings_open;
                 }
                 if crate::icons::button(ui, crate::icons::Icon::Note, "Notes", Color32::from_rgb(220, 210, 150)).on_hover_text("notes on the project and the sample (Markdown); they go into the lab journal").clicked() {
                     app.notes = if app.notes.is_some() { None } else { Some(crate::NoteTarget::Sample) };
                 }
-                if ui.button("Open project").clicked() {
+                ui.separator();
+                if ui.button("Open project").on_hover_text("a project folder (project.json in it)").clicked() {
                     if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                        match crate::project::Project::open(&f) {
-                            Ok(p) => {
-                                app.proj = p;
-                                // a new session: the room light is asked again
-                                app.ambient = None;
-                                app.forget_maps();
-                                app.thumbs.clear();
-                                app.queue = app.proj.queue.clone();
-                                app.paused = app.proj.queue_paused || !app.proj.running.is_empty();
-                                if let Some(v) = app.proj.view.clone() {
-                                    app.apply_view(&v);
-                                }
-                                app.queue_sig = app.queue_signature();
-                                app.act("project opened", serde_json::json!({}));
-                            }
-                            Err(e) => app.message = e,
+                        app.load_project(&f);
+                    }
+                }
+                if ui.button("New project").on_hover_text("choose where and type its name: a folder of that name is made there").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().set_title("New project: where, and its name").set_file_name("project").save_file() {
+                        if f.join("project.json").exists() {
+                            app.message = format!("{} is a project already: opened", f.display());
+                        }
+                        match std::fs::create_dir_all(&f) {
+                            Ok(()) => app.load_project(&f),
+                            Err(e) => app.message = format!("cannot make {}: {e}", f.display()),
                         }
                     }
                 }
@@ -474,7 +469,7 @@ pub fn left(app: &mut App, ui: &mut egui::Ui) {
                     let why = |n: usize, max: usize| format!("{n} frames, at most {max}: make the selection smaller or use a weaker objective");
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        if ui.add_enabled(nh <= crate::scan::QUALITY_MAX, egui::Button::new("Scan")).on_hover_text("MStitch checks every calibration of the objective first (refused if any is missing or stale), then scans in passes until the stitch is stable and meets its limits, or says it failed").on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
+                        if ui.add_enabled(nh <= crate::scan::QUALITY_MAX, egui::Button::new(RichText::new("Scan").strong()).min_size(egui::vec2(ui.available_width(), 30.0))).on_hover_text("MStitch checks every calibration of the objective first (refused if any is missing or stale), then scans in passes until the stitch is stable and meets its limits, or says it failed").on_disabled_hover_text(why(nh, crate::scan::QUALITY_MAX)).clicked() {
                             action = Some((k, "scan"));
                         }
                     });
@@ -657,15 +652,16 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                 continue;
             }
             ui.horizontal(|ui| {
-                ui.label(format!("{}.", k + 1));
+                // fixed widths: the rows line up whatever the numbers' digits
+                ui.add_sized([28.0, 20.0], egui::Label::new(RichText::new(format!("{}.", k + 1)).monospace()));
                 // numbers from 1, up to the drawing's last cross
                 let (nx, ny) = design_n.unwrap_or((9999, 9999));
                 match c.label.as_mut() {
                     Some(l) => {
                         ui.label("X");
-                        changed |= ui.add(egui::DragValue::new(&mut l[0]).speed(0.1).range(1..=nx)).changed();
+                        changed |= ui.add_sized([44.0, 20.0], egui::DragValue::new(&mut l[0]).speed(0.1).range(1..=nx)).changed();
                         ui.label("Y");
-                        changed |= ui.add(egui::DragValue::new(&mut l[1]).speed(0.1).range(1..=ny)).changed();
+                        changed |= ui.add_sized([44.0, 20.0], egui::DragValue::new(&mut l[1]).speed(0.1).range(1..=ny)).changed();
                     }
                     None => {
                         // not signed yet: both numbers in one field ("34 22", "34,22"), Enter signs; the field of
@@ -696,7 +692,7 @@ pub fn right(app: &mut App, ui: &mut egui::Ui) {
                 }
                 if let Some(id) = c.sel {
                     if let Some(n) = sel_names.iter().find(|x| x.0 == id) {
-                        ui.label(RichText::new(&n.1).weak().size(10.5)).on_hover_text("the map it was marked on: it goes with that map");
+                        ui.add_sized([64.0, 20.0], egui::Label::new(RichText::new(&n.1).weak().size(10.5)).truncate()).on_hover_text("the map it was marked on: it goes with that map");
                     }
                 }
                 if crate::icons::button(ui, crate::icons::Icon::Close, "", Color32::GRAY).on_hover_text(format!("delete this cross (at {:.2}, {:.2} um)", c.at[0], c.at[1])).clicked() {
