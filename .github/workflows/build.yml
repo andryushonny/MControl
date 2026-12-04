@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  release:
+    types: [published]
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -17,6 +21,15 @@ jobs:
         with:
           name: mcontrol-windows
           path: |
+            target/release/mc-server.exe
+            target/release/mc-operator.exe
+            target/release/mc-cli.exe
+            target/release/mc-viewer.exe
+      # a published release gets the programs attached
+      - if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
             target/release/mc-server.exe
             target/release/mc-operator.exe
             target/release/mc-cli.exe
