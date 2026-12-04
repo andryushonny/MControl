@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.3
+- Focus curve: the mean of at least 4 frames at every height (Settings: Frames averaged, if more); one frame's noise hid the peak. MStitch 2.1.4 averages its focus curves too; focus points far from the region are left out and points not surrounding it no longer refuse the scan (MStitch 2.1.3).
+
 ## 0.15.2
 - One **Autofocus** button (green when on): its menu switches the autofocus on or off, or takes a **Focus curve** here.
 

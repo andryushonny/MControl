@@ -189,7 +189,30 @@ pub struct Curve {
     pub peak: Option<f64>,
 }
 
-pub fn sweep_curve(link: &Link, x: f64, y: f64, z0: f64, half: f64, step: f64, metric: Metric, k_cut: f64, settle_ms: f64, stop: &dyn Fn() -> bool) -> Result<Curve, String> {
+/// Mean of `n` frames at the place the stage stands: the noise down by sqrt(n). Kept with 4 more bits (x16,
+/// a 12-bit camera) so the mean's fraction is not rounded away; every metric is brightness-free, so the factor
+/// does not matter.
+fn averaged(link: &Link, first: Sensor, n: usize) -> Result<Sensor, String> {
+    if n <= 1 {
+        return Ok(first);
+    }
+    let mut acc: Vec<u32> = first.v.iter().map(|v| *v as u32).collect();
+    for _ in 1..n {
+        let f = link.snap(json!({}))?;
+        let s = pixels::unpack(&f.meta, &f.data)?;
+        if s.v.len() != acc.len() {
+            return Err("frame size changed while averaging".into());
+        }
+        for (a, v) in acc.iter_mut().zip(&s.v) {
+            *a += *v as u32;
+        }
+    }
+    let k = if first.bits <= 12 { 16.0 } else { 1.0 };
+    let v = acc.iter().map(|a| ((*a as f64 * k / n as f64).round()).min(65535.0) as u16).collect();
+    Ok(Sensor { w: first.w, h: first.h, bits: first.bits, fmt: first.fmt, v })
+}
+
+pub fn sweep_curve(link: &Link, x: f64, y: f64, z0: f64, half: f64, step: f64, metric: Metric, k_cut: f64, settle_ms: f64, n_avg: usize, stop: &dyn Fn() -> bool) -> Result<Curve, String> {
     let n = (half / step).round() as i64;
     let back = 2.0 * step;
     link.call(json!({"cmd": "goto", "x": x, "y": y, "z": z0 - n as f64 * step - back}))?;
@@ -199,7 +222,7 @@ pub fn sweep_curve(link: &Link, x: f64, y: f64, z0: f64, half: f64, step: f64, m
             return Err("stopped".into());
         }
         let f = link.snap(json!({"x": x, "y": y, "z": z0 + i as f64 * step, "settle_ms": settle_ms}))?;
-        let s = pixels::unpack(&f.meta, &f.data)?;
+        let s = averaged(link, pixels::unpack(&f.meta, &f.data)?, n_avg)?;
         zs.push(f.xyz()[2]);
         for (j, m) in Metric::ALL.iter().enumerate() {
             v[j].push(sharpness_by(&s, *m, k_cut));

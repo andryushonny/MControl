@@ -2949,13 +2949,15 @@ impl App {
         let sc = &self.proj.scan;
         let ob = self.proj.optics().objective.clone();
         let (metric, k, settle) = (sc.focus_metric, sc.k_cut(&ob), sc.settle_ms);
+        // at least 4 frames at every height: one frame's noise hid the peak
+        let n_avg = sc.average_frames.max(4);
         let step = if self.proj.step_um > 0.0 { self.proj.step_um } else { 1.0 / 0.18 };
         let out = Arc::new(Mutex::new(None));
         let o2 = out.clone();
         let curve = Arc::new(Mutex::new(None));
         let c2 = curve.clone();
         std::thread::spawn(move || {
-            let r = focus::sweep_curve(&link, p[0], p[1], p[2], 50.0, step, metric, k, settle, &|| false);
+            let r = focus::sweep_curve(&link, p[0], p[1], p[2], 50.0, step, metric, k, settle, n_avg, &|| false);
             let r = r.and_then(|c| {
                 let z = c.peak.unwrap_or(p[2]);
                 // onto the peak from below, as the curve was taken
