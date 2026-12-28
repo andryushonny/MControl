@@ -443,24 +443,24 @@ fn focus_max() -> f64 {
 }
 
 /// MStitch's quality limits as Settings shows them: (name, label, default, min, max, step, decimals, help).
-pub const STITCH_LIMITS: [(&str, &str, f64, f64, f64, f64, usize, &str); 8] = [
+/// (MStitch 2.2 stitches in one pass and measures the pairs' sigma from their residuals: no passes, no
+/// stability between passes, no chi2 limit any more.)
+pub const STITCH_LIMITS: [(&str, &str, f64, f64, f64, f64, usize, &str); 5] = [
     ("target_um", "held-out crosses, um", 0.10, 0.02, 2.0, 0.005, 3, "rms of the crosses left out of the solve against the drawing: the stitch's accuracy"),
-    ("max_chi2", "pair residuals (chi2)", 25.0, 1.0, 400.0, 0.5, 1, "variance factor of the pairs against their ECC sigma; 25 = residuals 5x their sigma"),
     ("max_pair_outliers", "pair outliers, part", 0.05, 0.0, 0.5, 0.005, 3, "share of overlaps thrown out as wrong"),
     ("max_cross_outliers", "cross outliers, part", 0.05, 0.0, 0.5, 0.005, 3, "share of crosses thrown out as wrong"),
-    ("stability_um", "passes agree, um", 0.05, 0.005, 1.0, 0.005, 3, "two passes must place the frames the same within this"),
     ("max_stage_scale_dev", "stage scale off, part", 0.03, 0.001, 0.2, 0.001, 3, "how far the stage's scale may be from the crosses' before its predictions are not trusted"),
-    ("max_A_change", "scale vs calibration, part", 0.002, 0.0002, 0.05, 0.0005, 4, "scale and rotation against the calibration (relative)"),
-    ("max_passes", "passes at most", 4.0, 1.0, 8.0, 1.0, 0, "whole passes over the region before it stops"),
+    ("max_A_change", "scale vs calibration, part", 0.002, 0.0002, 0.05, 0.0005, 4, "the camera's scale against its calibration (relative; the sample's rotation is free)"),
 ];
 
 impl ScanSettings {
     /// --param arguments for MStitch: the limits changed from their defaults
     pub fn limit_args(&self) -> Vec<String> {
         let mut out = vec![];
-        for (k, v) in &self.stitch_limits {
+        // only the limits Settings still shows: values an older project kept for others are left out
+        for (k, v) in self.stitch_limits.iter().filter(|(k, _)| STITCH_LIMITS.iter().any(|l| l.0 == k.as_str())) {
             out.push("--param".to_string());
-            out.push(if *k == "max_passes" { format!("{k}={}", v.round() as i64) } else { format!("{k}={v}") });
+            out.push(format!("{k}={v}"));
         }
         out
     }

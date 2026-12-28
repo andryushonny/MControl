@@ -884,7 +884,7 @@ pub fn settings(app: &mut App, ctx: &egui::Context) {
                 });
             });
             ui.end_row();
-            ui.label(RichText::new("Stitch limits").strong()).on_hover_text("MStitch's checks of a stitch: beyond any of them the stitch is declined (or passed again); kept in the project");
+            ui.label(RichText::new("Stitch limits").strong()).on_hover_text("MStitch's checks of a stitch: beyond any of them the stitch is declined; kept in the project");
             ui.horizontal(|ui| {
                 if !app.proj.scan.stitch_limits.is_empty() && ui.small_button("all to defaults").clicked() {
                     app.proj.scan.stitch_limits.clear();

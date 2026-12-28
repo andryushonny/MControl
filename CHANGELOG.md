@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.9
+- Settings, **Stitch limits**: pair residuals (chi2), passes agree and passes at most are gone -- MStitch 2.2 stitches in one pass and measures the pairs' sigma from their residuals. Values an older project kept for them are no longer passed.
+
 ## 0.15.8
 - The stitch's time ends when MStitch opens its Summary window (2.1.11+): the bar then says "waiting for you: confirm or decline", and the operator's time there no longer counts into the next estimate.
 
